@@ -24,7 +24,7 @@ INGESTION_STAGE_DEFS: list[dict[str, str]] = [
     {"id": "ocr_extraction", "label": "Spatial Image OCR", "group": "parsing"},
     {"id": "recursive_chunking", "label": "Recursive Chunker", "group": "processing"},
     {"id": "embedding_generation", "label": "BGE-Small Vectorizer", "group": "indexing"},
-    {"id": "vector_db_indexing", "label": "ChromaDB HNSW Upsert", "group": "indexing"},
+    {"id": "vector_db_indexing", "label": "Vector Store Upsert", "group": "indexing"},
     {"id": "bm25_indexing", "label": "BM25 Lexical Sync", "group": "indexing"},
 ]
 
@@ -32,7 +32,7 @@ QUERY_STAGE_DEFS: list[dict[str, str]] = [
     {"id": "query_input", "label": "Query Input & Config", "group": "input"},
     {"id": "tabular_sql", "label": "DuckDB SQL Router", "group": "routing"},
     {"id": "query_embedding", "label": "Query Embedding (384-d)", "group": "encoding"},
-    {"id": "dense_retrieval", "label": "ChromaDB Dense Search", "group": "retrieval"},
+    {"id": "dense_retrieval", "label": "Dense Vector Search", "group": "retrieval"},
     {"id": "bm25_retrieval", "label": "BM25 Keyword Search", "group": "retrieval"},
     {"id": "rrf_fusion", "label": "Reciprocal Rank Fusion", "group": "fusion"},
     {"id": "cross_encoder_rerank", "label": "FlashRank Reranker", "group": "reranking"},

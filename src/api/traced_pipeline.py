@@ -24,6 +24,7 @@ from src.config import (
     DATA_DIR,
     DEFAULT_EMBEDDING_PROFILE,
     DEFAULT_GROQ_MODEL,
+    DEFAULT_USER_CLEARANCE,
     DENSE_TOP_K,
     EMBEDDING_MODEL_NAME,
     EMBEDDING_PROFILES,
@@ -44,6 +45,7 @@ from src.ingestion.indexer import (
     get_chroma_client,
     get_embedding_model,
     get_or_create_collection,
+    infer_chunk_clearance,
     load_bm25_index,
     save_bm25_corpus,
     tokenize_for_bm25,
@@ -52,9 +54,11 @@ from src.ingestion.parsers import ParsedSection, parse_file, validate_file_signa
 from src.retrieval.hybrid_retriever import get_reranker, reciprocal_rank_fusion
 from src.retrieval.tabular_sql import (
     execute_tabular_sql_query,
+    has_aggregation_intent,
     load_tabular_connection,
     should_route_to_tabular_sql,
 )
+from src.storage.aws_vectors import is_s3vectors_enabled
 from src.schemas import ChunkMetadata, Citation, DocumentChunk, RAGResponse, RetrievedChunk
 
 PARSER_LABELS: dict[str, str] = {
@@ -92,7 +96,7 @@ def execute_traced_ingestion(
         data_dir.mkdir(parents=True, exist_ok=True)
         chroma_dir.mkdir(parents=True, exist_ok=True)
 
-        all_dir_files = sorted(p for p in data_dir.iterdir() if p.is_file())
+        all_dir_files = sorted(p for p in data_dir.rglob("*") if p.is_file())
         candidate_files = [p for p in all_dir_files if p.suffix.lower() in SUPPORTED_EXTENSIONS]
         ignored_files = [p.name for p in all_dir_files if p.suffix.lower() not in SUPPORTED_EXTENSIONS]
         total_bytes = sum(p.stat().st_size for p in candidate_files)
@@ -283,12 +287,14 @@ def execute_traced_ingestion(
                 pieces = recursive_split_text(sec.text, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
                 for piece in pieces:
                     cid = make_chunk_id(sec.source_file, chunk_counter, piece)
+                    clearance = infer_chunk_clearance(sec.source_file, piece, sec.page_or_section)
                     meta = ChunkMetadata(
                         source_file=sec.source_file,
                         source=sec.source_file,
                         file_type=file_type_tag,
                         page_or_section=sec.page_or_section,
                         chunk_id=cid,
+                        clearance_level=clearance,
                     )
                     all_chunks.append(DocumentChunk(chunk_id=cid, text=piece, metadata=meta))
                     chunk_counter += 1
@@ -440,6 +446,7 @@ def execute_traced_ingestion(
                     "text": c.text,
                     "source_file": c.metadata.source_file,
                     "page_or_section": c.metadata.page_or_section,
+                    "clearance_level": c.metadata.clearance_level,
                     "tokens": tokenize_for_bm25(c.text),
                 }
                 for c in all_chunks
@@ -454,6 +461,7 @@ def execute_traced_ingestion(
                     "text": c.text,
                     "source_file": c.metadata.source_file,
                     "page_or_section": c.metadata.page_or_section,
+                    "clearance_level": c.metadata.clearance_level,
                     "tokens": tokenize_for_bm25(c.text),
                 }
                 for c in all_chunks
@@ -513,6 +521,7 @@ def execute_traced_query(
     model: str = DEFAULT_GROQ_MODEL,
     response_language: str = "Auto (Match Query)",
     embedding_profile: str = DEFAULT_EMBEDDING_PROFILE,
+    user_clearance: int = DEFAULT_USER_CLEARANCE,
     top_n: int = RERANK_TOP_N,
     dense_top_k: int = DENSE_TOP_K,
     bm25_top_k: int = BM25_TOP_K,
@@ -572,11 +581,11 @@ def execute_traced_query(
             )
             return
 
-        # 1B. DUCKDB TABULAR SQL ROUTER (FOR CSV / EXCEL AGGREGATIONS)
+        # 1B. DUCKDB TABULAR SQL ROUTER (AUGMENTS HYBRID RAG FOR TABULAR / CROSS-SOURCE QUERIES)
         current_stage = "tabular_sql"
         t0 = time.perf_counter()
+        sql_chunks: list[RetrievedChunk] = []
         final_chunks: list[RetrievedChunk] = []
-        routed_to_sql = False
         embed_ms = 0.0
         dense_ms = 0.0
         bm25_ms = 0.0
@@ -584,81 +593,75 @@ def execute_traced_query(
         rerank_ms = 0.0
         sql_ms = 0.0
 
-        tab_conn, tab_tables = load_tabular_connection(DATA_DIR)
-        try:
-            if should_route_to_tabular_sql(cleaned_query, tab_tables):
-                manager.emit(
-                    run_id,
-                    "tabular_sql",
-                    "running",
-                    f"Routing aggregation query to DuckDB SQL across {len(tab_tables)} tabular table(s)...",
-                )
-                try:
-                    sql_res = execute_tabular_sql_query(
-                        query=cleaned_query,
-                        conn=tab_conn,
-                        tables=tab_tables,
-                        groq_client=get_groq_client(),
-                        model=model,
-                    )
-                    sql_ms = (time.perf_counter() - t0) * 1000.0
-                    final_chunks = sql_res["chunks"]
-                    routed_to_sql = True
+        if has_aggregation_intent(cleaned_query):
+            tab_conn, tab_tables = load_tabular_connection(DATA_DIR, user_clearance=user_clearance)
+            try:
+                if should_route_to_tabular_sql(cleaned_query, tab_tables):
                     manager.emit(
                         run_id,
                         "tabular_sql",
-                        "completed",
-                        f"Executed DuckDB SQL ({sql_res['row_count']} row(s) from {', '.join(sql_res['source_files'])})",
-                        duration_ms=sql_ms,
-                        metadata={
-                            "engine": "DuckDB In-Memory SQL (Read-Only Guard)",
-                            "sql_query": sql_res["sql_query"],
-                            "reasoning": sql_res["reasoning"],
-                            "source_files": sql_res["source_files"],
-                            "columns": sql_res["columns"],
-                            "rows": sql_res["rows"],
-                            "row_count": sql_res["row_count"],
-                            "available_tables": [
-                                {"table": t.table_name, "source_file": t.source_file, "rows": t.row_count}
-                                for t in tab_tables
-                            ],
-                        },
+                        "running",
+                        f"Executing DuckDB SQL across {len(tab_tables)} RBAC-filtered table(s)...",
                     )
-                    for skip_stage in (
-                        "query_embedding",
-                        "dense_retrieval",
-                        "bm25_retrieval",
-                        "rrf_fusion",
-                        "cross_encoder_rerank",
-                    ):
+                    try:
+                        sql_res = execute_tabular_sql_query(
+                            query=cleaned_query,
+                            conn=tab_conn,
+                            tables=tab_tables,
+                            groq_client=get_groq_client(),
+                            model=model,
+                        )
+                        sql_ms = (time.perf_counter() - t0) * 1000.0
+                        sql_chunks = sql_res["chunks"]
                         manager.emit(
                             run_id,
-                            skip_stage,
-                            "skipped",
-                            "Bypassed — answered deterministically via DuckDB SQL Router",
-                            duration_ms=0.0,
+                            "tabular_sql",
+                            "completed",
+                            f"Executed DuckDB SQL ({sql_res['row_count']} row(s) from {', '.join(sql_res['source_files'])})",
+                            duration_ms=sql_ms,
+                            metadata={
+                                "engine": "DuckDB In-Memory SQL (Read-Only + RBAC Guard)",
+                                "sql_query": sql_res["sql_query"],
+                                "reasoning": sql_res["reasoning"],
+                                "source_files": sql_res["source_files"],
+                                "columns": sql_res["columns"],
+                                "rows": sql_res["rows"],
+                                "row_count": sql_res["row_count"],
+                                "available_tables": [
+                                    {"table": t.table_name, "source_file": t.source_file, "rows": t.row_count}
+                                    for t in tab_tables
+                                ],
+                            },
                         )
-                except Exception as sql_exc:
-                    sql_ms = (time.perf_counter() - t0) * 1000.0
+                    except Exception as sql_exc:
+                        sql_ms = (time.perf_counter() - t0) * 1000.0
+                        manager.emit(
+                            run_id,
+                            "tabular_sql",
+                            "skipped",
+                            f"SQL fallback to Hybrid RAG ({type(sql_exc).__name__})",
+                            duration_ms=sql_ms,
+                        )
+                else:
                     manager.emit(
                         run_id,
                         "tabular_sql",
                         "skipped",
-                        f"SQL fallback to Hybrid RAG ({type(sql_exc).__name__})",
-                        duration_ms=sql_ms,
+                        "No matching table schema — routed to Hybrid RAG",
+                        duration_ms=(time.perf_counter() - t0) * 1000.0,
                     )
-            else:
-                manager.emit(
-                    run_id,
-                    "tabular_sql",
-                    "skipped",
-                    "No tabular aggregation intent — routed to Hybrid RAG",
-                    duration_ms=(time.perf_counter() - t0) * 1000.0,
-                )
-        finally:
-            tab_conn.close()
+            finally:
+                tab_conn.close()
+        else:
+            manager.emit(
+                run_id,
+                "tabular_sql",
+                "skipped",
+                "No tabular aggregation intent — routed to Hybrid RAG",
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+            )
 
-        if not routed_to_sql:
+        if True:
             # 2. QUERY EMBEDDING
             current_stage = "query_embedding"
             t0 = time.perf_counter()
@@ -692,16 +695,27 @@ def execute_traced_query(
                 },
             )
 
-            # 3. CHROMADB DENSE RETRIEVAL
+            # 3. CHROMADB DENSE RETRIEVAL (WITH RBAC CLEARANCE FILTER)
             current_stage = "dense_retrieval"
             t0 = time.perf_counter()
-            manager.emit(run_id, "dense_retrieval", "running", f"Querying ChromaDB HNSW (top {dense_top_k})...")
-            n_dense = min(dense_top_k, total_docs)
-            chroma_res = collection.query(
-                query_embeddings=[q_vec_list],
-                n_results=n_dense,
-                include=["documents", "metadatas", "distances"],
+            v_label = "Amazon S3 Vectors" if is_s3vectors_enabled() else "ChromaDB HNSW"
+            manager.emit(
+                run_id,
+                "dense_retrieval",
+                "running",
+                f"Querying {v_label} (top {dense_top_k}, clearance <= Tier {user_clearance})...",
             )
+            n_dense = min(dense_top_k, total_docs)
+            where_filter = {"clearance_level": {"$lte": user_clearance}} if user_clearance < 4 else None
+            try:
+                chroma_res = collection.query(
+                    query_embeddings=[q_vec_list],
+                    n_results=n_dense,
+                    where=where_filter,
+                    include=["documents", "metadatas", "distances"],
+                )
+            except Exception:
+                chroma_res = {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
             dense_hits: list[dict[str, Any]] = []
             if chroma_res["ids"] and chroma_res["ids"][0]:
                 for cid, doc_text, meta, dist in zip(
@@ -710,6 +724,8 @@ def execute_traced_query(
                     chroma_res["metadatas"][0],
                     chroma_res["distances"][0],
                 ):
+                    if int(meta.get("clearance_level", 2)) > user_clearance:
+                        continue
                     dense_hits.append(
                         {
                             "chunk_id": cid,
@@ -755,7 +771,11 @@ def execute_traced_query(
             if bm25_index is not None and corpus_records and query_tokens:
                 scores = bm25_index.get_scores(query_tokens)
                 scored_indices = sorted(
-                    [(idx, float(sc)) for idx, sc in enumerate(scores) if float(sc) > 0.0],
+                    [
+                        (idx, float(sc))
+                        for idx, sc in enumerate(scores)
+                        if float(sc) > 0.0 and int(corpus_records[idx].get("clearance_level", 2)) <= user_clearance
+                    ],
                     key=lambda pair: pair[1],
                     reverse=True,
                 )
@@ -884,6 +904,9 @@ def execute_traced_query(
                 )
                 if final_rank <= top_n:
                     final_chunks.append(ch)
+
+            if sql_chunks:
+                final_chunks = sql_chunks + final_chunks[: max(1, top_n - len(sql_chunks))]
 
             rerank_ms = (time.perf_counter() - t0) * 1000.0
             manager.emit(

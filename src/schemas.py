@@ -14,6 +14,7 @@ class ChunkMetadata(BaseModel):
     file_type: str = Field(default="document", description="Source category: 'document' or 'image'")
     page_or_section: str = Field(..., description="Page number (PDF), section header, or CSV/Excel/Image info")
     chunk_id: str = Field(..., description="Deterministic unique identifier for this chunk")
+    clearance_level: int = Field(default=2, description="Numeric RBAC tier (2=Internal, 3=Confidential, 4=Restricted)")
 
 
 class DocumentChunk(BaseModel):
@@ -37,6 +38,7 @@ class RetrievedChunk(BaseModel):
     bm25_score: float | None = None
     rrf_score: float = 0.0
     rerank_score: float = 0.0
+    clearance_level: int = 2
 
 
 class Citation(BaseModel):

@@ -30,10 +30,12 @@ from src.config import (
     CHROMA_DIR,
     CHUNK_OVERLAP,
     CHUNK_SIZE,
+    CLEARANCE_TIERS,
     COLLECTION_NAME,
     DATA_DIR,
     DEFAULT_EMBEDDING_PROFILE,
     DEFAULT_GROQ_MODEL,
+    DEFAULT_USER_CLEARANCE,
     DENSE_TOP_K,
     EMBEDDING_MODEL_NAME,
     EMBEDDING_PROFILES,
@@ -54,6 +56,13 @@ from src.ingestion.indexer import (
     tokenize_for_bm25,
 )
 from src.retrieval.hybrid_retriever import get_reranker, reciprocal_rank_fusion
+from src.storage.aws_vectors import (
+    bm25_s3_key,
+    download_file_from_s3,
+    is_s3vectors_enabled,
+    sync_data_dir_from_s3,
+    upload_file_to_s3,
+)
 
 EVAL_CACHE_PATH: Path = CHROMA_DIR / "latest_eval_benchmark.json"
 FRONTEND_DIST: Path = PROJECT_ROOT / "frontend" / "dist"
@@ -67,6 +76,7 @@ RUNTIME_SETTINGS: dict[str, Any] = {
     "default_groq_model": DEFAULT_GROQ_MODEL,
     "embedding_profile": DEFAULT_EMBEDDING_PROFILE,
     "response_language": SUPPORTED_RESPONSE_LANGUAGES[0],
+    "user_clearance": DEFAULT_USER_CLEARANCE,
     "dense_top_k": DENSE_TOP_K,
     "bm25_top_k": BM25_TOP_K,
     "rrf_k": RRF_K,
@@ -81,6 +91,7 @@ class QueryStartRequest(BaseModel):
     model: str | None = None
     response_language: str | None = None
     embedding_profile: str | None = None
+    user_clearance: int | None = Field(default=None, ge=2, le=4)
     top_n: int | None = Field(default=None, ge=1, le=20)
     dense_top_k: int | None = Field(default=None, ge=1, le=50)
     bm25_top_k: int | None = Field(default=None, ge=1, le=50)
@@ -99,6 +110,7 @@ class RuntimeSettingsUpdate(BaseModel):
     default_groq_model: str | None = None
     embedding_profile: str | None = None
     response_language: str | None = None
+    user_clearance: int | None = Field(default=None, ge=2, le=4)
     dense_top_k: int | None = Field(default=None, ge=1, le=50)
     bm25_top_k: int | None = Field(default=None, ge=1, le=50)
     rrf_k: int | None = Field(default=None, ge=1, le=200)
@@ -110,9 +122,13 @@ class RuntimeSettingsUpdate(BaseModel):
 def _warm_and_ensure_index() -> None:
     load_dotenv(PROJECT_ROOT / ".env", override=False)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if is_s3vectors_enabled():
+        sync_data_dir_from_s3(DATA_DIR)
+        if not BM25_CORPUS_PATH.exists():
+            download_file_from_s3(bm25_s3_key(BM25_CORPUS_PATH), BM25_CORPUS_PATH)
     get_embedding_model()
     get_reranker()
-    files = [p for p in DATA_DIR.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS]
+    files = [p for p in DATA_DIR.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS]
     client = get_chroma_client(CHROMA_DIR)
     col = get_or_create_collection(client)
     if files and (col.count() == 0 or not BM25_CORPUS_PATH.exists()):
@@ -157,10 +173,13 @@ def api_health() -> dict[str, Any]:
     client = get_chroma_client(CHROMA_DIR)
     col = get_or_create_collection(client)
     _, bm25_recs = load_bm25_index(BM25_CORPUS_PATH)
-    files = [p for p in DATA_DIR.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS] if DATA_DIR.exists() else []
+    files = [p for p in DATA_DIR.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS] if DATA_DIR.exists() else []
+    s3v = is_s3vectors_enabled()
     return {
         "status": "ok",
-        "environment": "local-hybrid",
+        "environment": "aws-s3-vectors" if s3v else "local-hybrid",
+        "storage_backend": "s3vectors" if s3v else "local",
+        "vector_store_label": "Amazon S3 Vectors" if s3v else "ChromaDB",
         "groq_api_configured": groq_configured,
         "embedding_model": EMBEDDING_MODEL_NAME,
         "reranker_model": FLASHRANK_MODEL_NAME,
@@ -172,6 +191,7 @@ def api_health() -> dict[str, Any]:
         "available_groq_models": list(AVAILABLE_GROQ_MODELS),
         "embedding_profiles": EMBEDDING_PROFILES,
         "supported_response_languages": list(SUPPORTED_RESPONSE_LANGUAGES),
+        "clearance_tiers": CLEARANCE_TIERS,
         "settings": RUNTIME_SETTINGS,
         "stage_definitions": {
             "ingestion": INGESTION_STAGE_DEFS,
@@ -224,7 +244,7 @@ def api_list_documents() -> dict[str, Any]:
         chunks_by_file[sf] = chunks_by_file.get(sf, 0) + 1
 
     docs = []
-    for p in sorted(DATA_DIR.iterdir()):
+    for p in sorted(DATA_DIR.rglob("*")):
         if not p.is_file() or p.suffix.lower() not in SUPPORTED_EXTENSIONS:
             continue
         stat = p.stat()
@@ -284,8 +304,14 @@ async def api_start_ingestion(
 
         # Write only after every file in the batch passed validation
         saved_names: list[str] = []
+        s3_prefix = os.getenv("S3_DATA_PREFIX", "data/").strip().lstrip("/")
+        if s3_prefix and not s3_prefix.endswith("/"):
+            s3_prefix += "/"
         for safe_name, content in pending:
-            (DATA_DIR / safe_name).write_bytes(content)
+            target_file = DATA_DIR / safe_name
+            target_file.write_bytes(content)
+            if is_s3vectors_enabled():
+                upload_file_to_s3(target_file, f"{s3_prefix}{safe_name}")
             saved_names.append(safe_name)
     except BaseException:
         _INGEST_LOCK.release()
@@ -339,6 +365,7 @@ async def api_start_query(req: QueryStartRequest) -> dict[str, Any]:
     model = req.model or RUNTIME_SETTINGS["default_groq_model"]
     response_language = req.response_language or RUNTIME_SETTINGS["response_language"]
     embedding_profile = req.embedding_profile or RUNTIME_SETTINGS["embedding_profile"]
+    user_clearance = req.user_clearance if req.user_clearance is not None else RUNTIME_SETTINGS["user_clearance"]
     top_n = req.top_n or RUNTIME_SETTINGS["rerank_top_n"]
     dense_k = req.dense_top_k or RUNTIME_SETTINGS["dense_top_k"]
     bm25_k = req.bm25_top_k or RUNTIME_SETTINGS["bm25_top_k"]
@@ -352,6 +379,7 @@ async def api_start_query(req: QueryStartRequest) -> dict[str, Any]:
             "model": model,
             "response_language": response_language,
             "embedding_profile": embedding_profile,
+            "user_clearance": user_clearance,
             "top_n": top_n,
             "dense_top_k": dense_k,
             "bm25_top_k": bm25_k,
@@ -369,6 +397,7 @@ async def api_start_query(req: QueryStartRequest) -> dict[str, Any]:
             "model": model,
             "response_language": response_language,
             "embedding_profile": embedding_profile,
+            "user_clearance": user_clearance,
             "top_n": top_n,
             "dense_top_k": dense_k,
             "bm25_top_k": bm25_k,

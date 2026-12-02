@@ -13,6 +13,7 @@ from src.config import (
     BM25_TOP_K,
     CHROMA_DIR,
     DEFAULT_EMBEDDING_PROFILE,
+    DEFAULT_USER_CLEARANCE,
     DENSE_TOP_K,
     EMBEDDING_PROFILES,
     FLASHRANK_CACHE_DIR,
@@ -100,6 +101,7 @@ def hybrid_retrieve_and_rerank(
     chroma_dir: Path = CHROMA_DIR,
     corpus_path: Path = BM25_CORPUS_PATH,
     embedding_profile: str = DEFAULT_EMBEDDING_PROFILE,
+    user_clearance: int = DEFAULT_USER_CLEARANCE,
 ) -> list[RetrievedChunk]:
     """Run ChromaDB dense search + BM25 keyword search -> RRF fusion -> FlashRank reranking."""
     if top_n <= 0:
@@ -129,11 +131,16 @@ def hybrid_retrieve_and_rerank(
     )
 
     n_dense = min(dense_top_k, total_docs)
-    chroma_res = collection.query(
-        query_embeddings=[query_embedding.tolist()],
-        n_results=n_dense,
-        include=["documents", "metadatas", "distances"],
-    )
+    where_filter = {"clearance_level": {"$lte": user_clearance}} if user_clearance < 4 else None
+    try:
+        chroma_res = collection.query(
+            query_embeddings=[query_embedding.tolist()],
+            n_results=n_dense,
+            where=where_filter,
+            include=["documents", "metadatas", "distances"],
+        )
+    except Exception:
+        chroma_res = {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
 
     dense_hits: list[dict] = []
     if chroma_res["ids"] and chroma_res["ids"][0]:
@@ -143,6 +150,8 @@ def hybrid_retrieve_and_rerank(
             chroma_res["metadatas"][0],
             chroma_res["distances"][0],
         ):
+            if int(meta.get("clearance_level", 2)) > user_clearance:
+                continue
             dense_hits.append(
                 {
                     "chunk_id": cid,
@@ -153,7 +162,7 @@ def hybrid_retrieve_and_rerank(
                 }
             )
 
-    # 2. Sparse Keyword Search (BM25Okapi)
+    # 2. Sparse Keyword Search (BM25Okapi + RBAC clearance filter)
     bm25_hits: list[dict] = []
     bm25_index, corpus_records = load_bm25_index(corpus_path)
     if bm25_index is not None and corpus_records:
@@ -161,7 +170,9 @@ def hybrid_retrieve_and_rerank(
         if query_tokens:
             scores = bm25_index.get_scores(query_tokens)
             scored_indices = [
-                (idx, float(score)) for idx, score in enumerate(scores) if float(score) > 0.0
+                (idx, float(score))
+                for idx, score in enumerate(scores)
+                if float(score) > 0.0 and int(corpus_records[idx].get("clearance_level", 2)) <= user_clearance
             ]
             scored_indices.sort(key=lambda pair: pair[1], reverse=True)
             for idx, score in scored_indices[:bm25_top_k]:

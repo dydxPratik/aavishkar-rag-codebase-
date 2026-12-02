@@ -17,6 +17,7 @@ interface StageInspectorProps {
   stageId: string | null;
   activeRun: RunRecord | null;
   onClose: () => void;
+  isS3Vectors?: boolean;
 }
 
 const STAGE_DESCRIPTIONS: Record<string, { title: string; module: string; summary: string }> = {
@@ -123,7 +124,12 @@ function KV({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-export const StageInspector: React.FC<StageInspectorProps> = ({ stageId, activeRun, onClose }) => {
+export const StageInspector: React.FC<StageInspectorProps> = ({
+  stageId,
+  activeRun,
+  onClose,
+  isS3Vectors = false,
+}) => {
   const [tab, setTab] = useState<'formatted' | 'raw'>('formatted');
 
   if (!stageId) {
@@ -138,7 +144,29 @@ export const StageInspector: React.FC<StageInspectorProps> = ({ stageId, activeR
     );
   }
 
-  const info = STAGE_DESCRIPTIONS[stageId] || {
+  const s3VectorOverrides: Record<string, { title: string; module: string; summary: string }> = {
+    vector_db_indexing: {
+      title: 'Amazon S3 Vectors Indexing',
+      module: 'src/storage/aws_vectors.py',
+      summary: 'Upserts 384-d float32 vectors, chunk text, and RBAC metadata into your Amazon S3 Vector index.',
+    },
+    dense_retrieval: {
+      title: 'Amazon S3 Vectors Search',
+      module: 'src/storage/aws_vectors.py',
+      summary: 'Queries Amazon S3 Vectors for Top-K cosine similarity candidates with RBAC clearance filtering.',
+    },
+    bm25_indexing: {
+      title: 'BM25 Lexical Corpus + S3 Sync',
+      module: 'src/ingestion/indexer.py',
+      summary: 'Tokenizes hyphenated company codes + sub-parts and syncs bm25_corpus.json 1:1 with S3.',
+    },
+    query_input: {
+      title: 'Query Input & Config',
+      module: 'src/retrieval/hybrid_retriever.py',
+      summary: 'Validates query string, retrieval K parameters, and active Amazon S3 Vectors index count.',
+    },
+  };
+  const info = (isS3Vectors ? s3VectorOverrides[stageId] : undefined) || STAGE_DESCRIPTIONS[stageId] || {
     title: stageId,
     module: 'src/',
     summary: '',

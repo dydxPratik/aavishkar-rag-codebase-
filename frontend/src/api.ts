@@ -52,6 +52,7 @@ export async function startQueryRun(params: {
   model?: string;
   response_language?: string;
   embedding_profile?: string;
+  user_clearance?: number;
   top_n?: number;
   dense_top_k?: number;
   bm25_top_k?: number;

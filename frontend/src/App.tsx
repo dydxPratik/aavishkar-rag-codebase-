@@ -49,10 +49,10 @@ interface ChatMessage {
 }
 
 const SAMPLE_QUERIES = [
-  'What is the lodging cap in Zurich under POL-EXP-402 and when must VaultSpend receipts be submitted?',
-  'Who is employee NV-EMP-1001, what project do they lead, and how long is the Helios-9 warranty?',
-  'What are the SEV-1 incident notification SLAs in SEC-RUN-880?',
-  "What is NexaVault's cryptocurrency 401(k) match and stock ticker?",
+  'What are the ad-revenue split percentages and payout thresholds for Partner vs Affiliate creators under POL-MON-004?',
+  'How many creators are in each tier in mwi_enterprise.db, and what was Q3 2026 revenue in FIN-RPT-2026Q3? (Tier 3+)',
+  'What triggered the HDFC Corporate Bank AML & velocity fraud alert and what is the breach escalation SLA in PLB-SEC-009? (Tier 4)',
+  'What is Media Wave Interactive’s cryptocurrency staking yield and NYSE stock ticker?',
 ];
 
 export const App: React.FC = () => {
@@ -66,6 +66,7 @@ export const App: React.FC = () => {
   const [selectedModel, setSelectedModel] = useState<string>('openai/gpt-oss-120b');
   const [responseLanguage, setResponseLanguage] = useState<string>('Auto (Match Query)');
   const [embeddingProfile, setEmbeddingProfile] = useState<string>('english');
+  const [userClearance, setUserClearance] = useState<number>(4);
   const [topN, setTopN] = useState<number>(5);
   const [showDebug, setShowDebug] = useState<boolean>(true);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -103,6 +104,7 @@ export const App: React.FC = () => {
         if (h.settings.default_groq_model) setSelectedModel(h.settings.default_groq_model);
         if (h.settings.response_language) setResponseLanguage(h.settings.response_language);
         if (h.settings.embedding_profile) setEmbeddingProfile(h.settings.embedding_profile);
+        if (h.settings.user_clearance) setUserClearance(h.settings.user_clearance);
         if (h.settings.rerank_top_n) setTopN(Math.min(10, Math.max(3, h.settings.rerank_top_n)));
       }
     } catch {
@@ -217,6 +219,7 @@ export const App: React.FC = () => {
         model: selectedModel,
         response_language: responseLanguage,
         embedding_profile: embeddingProfile,
+        user_clearance: userClearance,
         top_n: topN,
       });
       setActiveRun(run);
@@ -274,7 +277,9 @@ export const App: React.FC = () => {
             </div>
             <div>
               <div className="text-xs font-bold tracking-tight">RAGQuest</div>
-              <div className="font-mono text-[9px] text-zinc-500">Local Hybrid RAG</div>
+              <div className="font-mono text-[9px] text-zinc-500">
+                {health?.storage_backend === 's3vectors' ? 'AWS S3 Vectors RAG' : 'Local Hybrid RAG'}
+              </div>
             </div>
           </div>
           <button
@@ -475,6 +480,25 @@ export const App: React.FC = () => {
             </div>
 
             <div>
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                User Clearance (RBAC)
+              </label>
+              <select
+                value={userClearance}
+                onChange={(e) => {
+                  const tier = Number(e.target.value);
+                  setUserClearance(tier);
+                  updateRuntimeSettings({ user_clearance: tier }).catch(() => {});
+                }}
+                className="w-full rounded-lg border border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value={4}>Tier 4 — Restricted (Security / SRE / Exec)</option>
+                <option value={3}>Tier 3 — Confidential (Finance / Legal / T&amp;S)</option>
+                <option value={2}>Tier 2 — Internal (All MWI Staff)</option>
+              </select>
+            </div>
+
+            <div>
               <div className="flex items-center justify-between text-xs mb-1">
                 <span className="font-medium text-zinc-700 dark:text-zinc-300">Top-N Reranked Chunks</span>
                 <span className="font-mono font-semibold text-indigo-500">{topN}</span>
@@ -517,14 +541,28 @@ export const App: React.FC = () => {
         <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-[#0d0d11] px-4">
           <div className="flex items-baseline gap-2.5 min-w-0">
             <h1 className="truncate text-xs font-bold text-zinc-900 dark:text-zinc-100">
-              RAGQuest — Local Hybrid Enterprise RAG
+              {health?.storage_backend === 's3vectors'
+                ? 'RAGQuest — Cloud Hybrid Enterprise RAG (AWS S3 Vectors)'
+                : 'RAGQuest — Local Hybrid Enterprise RAG'}
             </h1>
             <p className="hidden lg:block truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-              ChromaDB + bge-small + BM25 (RRF) + FlashRank → Grounded Groq
+              {health?.vector_store_label ?? 'ChromaDB'} + bge-small + BM25 (RRF) + FlashRank → Grounded Groq
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <span
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                userClearance === 4
+                  ? 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300'
+                  : userClearance === 3
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              }`}
+              title="Active RBAC Clearance Tier"
+            >
+              RBAC: Tier {userClearance} ({userClearance === 4 ? 'Restricted' : userClearance === 3 ? 'Confidential' : 'Internal'})
+            </span>
             <button
               type="button"
               onClick={() => setVisualizerVisible((v) => !v)}
@@ -630,7 +668,7 @@ export const App: React.FC = () => {
 
             <div className="relative flex-1 min-h-0">
               <PipelineCanvas
-                key={`${visualizerPipeline}-${visualizerExpanded ? 'exp' : 'cmp'}`}
+                key={`${visualizerPipeline}-${visualizerExpanded ? 'exp' : 'cmp'}-${health?.storage_backend ?? 'local'}`}
                 activeRun={activeRun}
                 pipeline={visualizerPipeline}
                 selectedStageId={selectedStageId}
@@ -638,6 +676,7 @@ export const App: React.FC = () => {
                   setSelectedStageId((prev) => (prev === sid ? null : sid))
                 }
                 darkMode={darkMode}
+                isS3Vectors={health?.storage_backend === 's3vectors'}
               />
 
               {/* Slide-Over Contextual Inspector ONLY when a node is clicked */}
@@ -647,6 +686,7 @@ export const App: React.FC = () => {
                     stageId={selectedStageId}
                     activeRun={activeRun}
                     onClose={() => setSelectedStageId(null)}
+                    isS3Vectors={health?.storage_backend === 's3vectors'}
                   />
                 </div>
               )}

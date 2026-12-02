@@ -53,9 +53,28 @@ BM25_TOP_K: int = 12
 RRF_K: int = 60
 RERANK_TOP_N: int = 6
 
+# Role-Based Access Control (RBAC) Clearance Tiers (MWI Enterprise Hierarchy)
+CLEARANCE_TIERS: dict[int, str] = {
+    2: "Tier-2-Internal (All MWI Staff)",
+    3: "Tier-3-Confidential (Finance, Legal, T&S & Dept Leads)",
+    4: "Tier-4-Restricted (Security, SRE Admin & Exec)",
+}
+DEFAULT_USER_CLEARANCE: int = 4
+
 # Supported file extensions
 IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp")
-SUPPORTED_EXTENSIONS: tuple[str, ...] = (".pdf", ".md", ".txt", ".csv", ".xlsx", ".xlsm") + IMAGE_EXTENSIONS
+SUPPORTED_EXTENSIONS: tuple[str, ...] = (
+    ".pdf",
+    ".docx",
+    ".md",
+    ".txt",
+    ".log",
+    ".json",
+    ".csv",
+    ".xlsx",
+    ".xlsm",
+    ".db",
+) + IMAGE_EXTENSIONS
 
 # Active Groq LLM models (verified live via Groq models.list API)
 DEFAULT_GROQ_MODEL: str = "openai/gpt-oss-120b"
@@ -64,3 +83,13 @@ AVAILABLE_GROQ_MODELS: tuple[str, ...] = (
     "openai/gpt-oss-20b",
     "qwen/qwen3.8-27b",
 )
+
+# Storage & Vector Backend ("local" = ChromaDB + local disk, "s3vectors" = AWS S3 Vectors + S3)
+STORAGE_BACKEND: str = os.getenv("STORAGE_BACKEND", "local").strip().lower()
+AWS_REGION: str = os.getenv("AWS_REGION", os.getenv("AWS_DEFAULT_REGION", "us-east-1")).strip()
+S3_BUCKET: str = os.getenv("S3_BUCKET", "").strip()
+S3_DATA_PREFIX: str = os.getenv("S3_DATA_PREFIX", "data/").strip()
+S3_INDEX_PREFIX: str = os.getenv("S3_INDEX_PREFIX", "index/").strip()
+S3_VECTOR_BUCKET: str = os.getenv("S3_VECTOR_BUCKET", "").strip()
+S3_VECTOR_INDEX: str = os.getenv("S3_VECTOR_INDEX", "company-knowledge").strip()
+S3_VECTOR_DIM: int = int(os.getenv("S3_VECTOR_DIM", "384"))

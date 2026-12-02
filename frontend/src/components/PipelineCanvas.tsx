@@ -22,6 +22,7 @@ interface PipelineCanvasProps {
   selectedStageId: string | null;
   onSelectStage: (stageId: string) => void;
   darkMode: boolean;
+  isS3Vectors?: boolean;
 }
 
 interface BlueprintNode {
@@ -65,7 +66,7 @@ const INGESTION_EDGES: Array<[string, string]> = [
  */
 const QUERY_BLUEPRINT: BlueprintNode[] = [
   { id: 'query_input', label: '1. User Query', subtitle: 'Prompt & Top-N', pipeline: 'query', x: 15, y: 45 },
-  { id: 'tabular_sql', label: '2c. DuckDB SQL', subtitle: 'CSV/Excel Router', pipeline: 'query', x: 250, y: 192, sourcePos: Position.Right },
+  { id: 'tabular_sql', label: '2c. DuckDB SQL', subtitle: 'SQLite/CSV Router', pipeline: 'query', x: 250, y: 192, sourcePos: Position.Right },
   { id: 'query_embedding', label: '2a. Query Embedding', subtitle: 'BGE 384-d vector', pipeline: 'query', x: 250, y: 0 },
   { id: 'dense_retrieval', label: '3a. ChromaDB Search', subtitle: 'Dense cosine Top-K', pipeline: 'query', x: 485, y: 0 },
   { id: 'bm25_retrieval', label: '2b. BM25 Search', subtitle: 'Exact keyword Top-K', pipeline: 'query', x: 368, y: 98 },
@@ -147,6 +148,7 @@ export const PipelineCanvas: React.FC<PipelineCanvasProps> = ({
   selectedStageId,
   onSelectStage,
   darkMode,
+  isS3Vectors = false,
 }) => {
   const { nodes, edges } = useMemo(() => {
     const blueprints = pipeline === 'ingestion' ? INGESTION_BLUEPRINT : QUERY_BLUEPRINT;
@@ -157,11 +159,24 @@ export const PipelineCanvas: React.FC<PipelineCanvasProps> = ({
     const builtNodes: Node[] = blueprints.map((bp) => {
       const stObj = belongsToRun ? stageMap[bp.id] : undefined;
       const status: StageStatus = stObj ? stObj.status : 'idle';
+      let label = bp.label;
+      let subtitle = bp.subtitle;
+      if (isS3Vectors) {
+        if (bp.id === 'vector_db_indexing') {
+          label = '6. S3 Vectors Index';
+          subtitle = 'Amazon S3 Vectors upsert';
+        } else if (bp.id === 'dense_retrieval') {
+          label = '3a. S3 Vectors Search';
+          subtitle = 'AWS cosine Top-K';
+        } else if (bp.id === 'bm25_indexing') {
+          subtitle = 'Exact ID tokens + S3 sync';
+        }
+      }
 
       const nodeData: PipelineNodeData = {
         stageId: bp.id,
-        label: bp.label,
-        subtitle: bp.subtitle,
+        label,
+        subtitle,
         pipelineType: bp.pipeline,
         status,
         durationMs: stObj?.duration_ms ?? null,

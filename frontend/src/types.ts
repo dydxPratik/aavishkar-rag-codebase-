@@ -81,6 +81,7 @@ export interface RuntimeSettings {
   default_groq_model: string;
   embedding_profile?: string;
   response_language?: string;
+  user_clearance?: number;
   dense_top_k: number;
   bm25_top_k: number;
   rrf_k: number;
@@ -92,6 +93,8 @@ export interface RuntimeSettings {
 export interface HealthResponse {
   status: string;
   environment: string;
+  storage_backend?: string;
+  vector_store_label?: string;
   groq_api_configured: boolean;
   embedding_model: string;
   reranker_model: string;

@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from groq import BadRequestError, Groq
 from pydantic import ValidationError
 
-from src.config import DEFAULT_GROQ_MODEL, PROJECT_ROOT, RERANK_TOP_N
+from src.config import DEFAULT_GROQ_MODEL, DEFAULT_USER_CLEARANCE, PROJECT_ROOT, RERANK_TOP_N
 from src.retrieval.hybrid_retriever import hybrid_retrieve_and_rerank
 from src.schemas import Citation, RAGResponse, RetrievedChunk
 
@@ -223,34 +223,36 @@ def answer_question(
     query: str,
     top_n: int = RERANK_TOP_N,
     model: str = DEFAULT_GROQ_MODEL,
+    user_clearance: int = DEFAULT_USER_CLEARANCE,
 ) -> tuple[RAGResponse, list[RetrievedChunk]]:
     """End-to-end RAG pipeline: DuckDB SQL Router (for tabular aggregations) or Hybrid Retrieve + FlashRank -> Groq."""
     from src.retrieval.tabular_sql import (
         execute_tabular_sql_query,
+        has_aggregation_intent,
         load_tabular_connection,
         should_route_to_tabular_sql,
     )
 
-    conn, tables = load_tabular_connection()
-    try:
-        if should_route_to_tabular_sql(query, tables):
-            try:
-                sql_res = execute_tabular_sql_query(
-                    query=query,
-                    conn=conn,
-                    tables=tables,
-                    groq_client=get_groq_client(),
-                    model=model,
-                )
-                chunks = sql_res["chunks"]
-                response = generate_grounded_answer(query=query, retrieved_chunks=chunks, model=model)
-                return response, chunks
-            except Exception:
-                # Fall back cleanly to Hybrid RAG if SQL routing/execution does not succeed
-                pass
-    finally:
-        conn.close()
+    sql_chunks: list[RetrievedChunk] = []
+    if has_aggregation_intent(query):
+        conn, tables = load_tabular_connection(user_clearance=user_clearance)
+        try:
+            if should_route_to_tabular_sql(query, tables):
+                try:
+                    sql_res = execute_tabular_sql_query(
+                        query=query,
+                        conn=conn,
+                        tables=tables,
+                        groq_client=get_groq_client(),
+                        model=model,
+                    )
+                    sql_chunks = sql_res["chunks"]
+                except Exception:
+                    pass
+        finally:
+            conn.close()
 
-    chunks = hybrid_retrieve_and_rerank(query=query, top_n=top_n)
+    hybrid_chunks = hybrid_retrieve_and_rerank(query=query, top_n=top_n, user_clearance=user_clearance)
+    chunks = (sql_chunks + hybrid_chunks[: max(1, top_n - len(sql_chunks))]) if sql_chunks else hybrid_chunks
     response = generate_grounded_answer(query=query, retrieved_chunks=chunks, model=model)
     return response, chunks

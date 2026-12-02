@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,20 +13,43 @@ import duckdb
 import openpyxl
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config import DATA_DIR, DEFAULT_GROQ_MODEL
+from src.config import DATA_DIR, DEFAULT_GROQ_MODEL, DEFAULT_USER_CLEARANCE
 from src.schemas import RetrievedChunk
 
-TABULAR_EXTENSIONS: tuple[str, ...] = (".csv", ".xlsx", ".xlsm")
+TABULAR_EXTENSIONS: tuple[str, ...] = (".csv", ".xlsx", ".xlsm", ".db")
+
+# MWI table-level RBAC clearance requirements (2=Internal, 3=Confidential, 4=Restricted)
+MWI_TABLE_CLEARANCE: dict[str, int] = {
+    "role_permissions": 4,
+    "fraud_overrides": 4,
+    "cloud_acl_audit": 4,
+    "payouts": 3,
+    "transactions": 3,
+    "channel_status": 3,
+    "dmca_strikes": 3,
+    "incidents": 3,
+    "gifting_events": 3,
+    "payment_gateway": 3,
+    "employees": 2,
+    "projects": 2,
+    "creators": 2,
+    "agencies": 2,
+}
 
 _AGGREGATION_RE = re.compile(
     r"\b("
     r"how\s+many|count|total|sum|average|avg|mean|median|min|minimum|max|maximum|"
-    r"highest|lowest|top\s+\d+|list\s+all|all\s+employees|all\s+rows|"
-    r"group\s+by|per\s+hub|per\s+department|per\s+site|per\s+sheet|"
+    r"highest|lowest|top\s+\d+|list\s+all|all\s+employees|all\s+rows|each\s+tier|"
+    r"group\s+by|per\s+hub|per\s+department|per\s+site|per\s+sheet|per\s+tier|"
     r"breakdown|calculate|compute|aggregate"
     r")\b",
     re.IGNORECASE,
 )
+
+
+def has_aggregation_intent(query: str) -> bool:
+    """Fast regex pre-check before loading CSV/Excel/SQLite tables into DuckDB."""
+    return bool(query and _AGGREGATION_RE.search(query))
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b("
@@ -95,8 +119,26 @@ def _coerce_csv_or_cell_value(val: Any) -> Any:
     return str(val).strip()
 
 
+def _apply_rbac_row_filter(conn: duckdb.DuckDBPyConnection, table_name: str, user_clearance: int) -> None:
+    """Enforce row-level (clearance_tier) and column-level (workstation_ip) RBAC in DuckDB."""
+    if user_clearance >= 4:
+        return
+    cols = [r[0] for r in conn.execute(f'DESCRIBE "{table_name}"').fetchall()]
+    if "workstation_ip" in cols:
+        conn.execute(f'''UPDATE "{table_name}" SET "workstation_ip" = '[REDACTED-TIER-4]' ''')
+    if "clearance_tier" not in cols:
+        return
+    # Extract numeric tier from strings like 'Tier-4-Restricted', 'Tier-3-Confidential', 'Tier-2-Internal'
+    conn.execute(
+        f'''DELETE FROM "{table_name}"
+        WHERE TRY_CAST(regexp_extract(CAST("clearance_tier" AS VARCHAR), '(\\d+)', 1) AS INTEGER) > ?''',
+        [user_clearance],
+    )
+
+
 def load_tabular_connection(
     data_dir: Path = DATA_DIR,
+    user_clearance: int = DEFAULT_USER_CLEARANCE,
 ) -> tuple[duckdb.DuckDBPyConnection, list[TabularTableInfo]]:
     """Load all .csv and .xlsx/.xlsm files from data_dir into an in-memory DuckDB connection."""
     conn = duckdb.connect(":memory:")
@@ -119,18 +161,21 @@ def load_tabular_connection(
         return final
 
     tabular_files = sorted(
-        p for p in data_dir.iterdir() if p.is_file() and p.suffix.lower() in TABULAR_EXTENSIONS
+        p for p in data_dir.rglob("*") if p.is_file() and p.suffix.lower() in TABULAR_EXTENSIONS
     )
 
     for fp in tabular_files:
         ext = fp.suffix.lower()
         if ext == ".csv":
+            if user_clearance < MWI_TABLE_CLEARANCE.get(fp.stem.lower(), 2):
+                continue
             tname = _unique_table_name(fp.stem)
             try:
                 conn.execute(
                     f'CREATE TABLE "{tname}" AS SELECT * FROM read_csv_auto(?, header=true, normalize_names=true)',
                     [str(fp)],
                 )
+                _apply_rbac_row_filter(conn, tname, user_clearance)
                 cols_info = [(r[0], r[1]) for r in conn.execute(f'DESCRIBE "{tname}"').fetchall()]
                 row_cnt = int(conn.execute(f'SELECT COUNT(*) FROM "{tname}"').fetchone()[0])
                 sample_cur = conn.execute(f'SELECT * FROM "{tname}" LIMIT 3')
@@ -223,6 +268,61 @@ def load_tabular_connection(
                     )
             finally:
                 wb.close()
+
+        elif ext == ".db":
+            try:
+                uri = f"file:{fp.resolve().as_posix()}?mode=ro"
+                sconn = sqlite3.connect(uri, uri=True)
+            except Exception:
+                continue
+            try:
+                sq_tables = [
+                    r[0]
+                    for r in sconn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                    ).fetchall()
+                ]
+                for sq_table in sq_tables:
+                    if user_clearance < MWI_TABLE_CLEARANCE.get(sq_table.lower(), 2):
+                        continue
+                    c_info = sconn.execute(f'PRAGMA table_info("{sq_table}")').fetchall()
+                    if not c_info:
+                        continue
+                    headers = _dedupe_identifiers([c[1] for c in c_info])
+                    col_defs: list[str] = []
+                    for h, raw_c in zip(headers, c_info):
+                        decl = (raw_c[2] or "TEXT").upper()
+                        if "INT" in decl:
+                            dtype = "BIGINT"
+                        elif any(t in decl for t in ("REAL", "FLOA", "DOUB", "NUM")):
+                            dtype = "DOUBLE"
+                        else:
+                            dtype = "VARCHAR"
+                        col_defs.append(f'"{h}" {dtype}')
+                    rows_data = sconn.execute(f'SELECT * FROM "{sq_table}"').fetchall()
+                    tname = _unique_table_name(sq_table)
+                    conn.execute(f'CREATE TABLE "{tname}" ({", ".join(col_defs)})')
+                    if rows_data:
+                        placeholders = ", ".join(["?"] * len(headers))
+                        conn.executemany(f'INSERT INTO "{tname}" VALUES ({placeholders})', rows_data)
+                    _apply_rbac_row_filter(conn, tname, user_clearance)
+                    cols_info = [(r[0], r[1]) for r in conn.execute(f'DESCRIBE "{tname}"').fetchall()]
+                    row_cnt = int(conn.execute(f'SELECT COUNT(*) FROM "{tname}"').fetchone()[0])
+                    sample_cur = conn.execute(f'SELECT * FROM "{tname}" LIMIT 3')
+                    sample_cols = [d[0] for d in sample_cur.description]
+                    samples = [dict(zip(sample_cols, row)) for row in sample_cur.fetchall()]
+                    tables.append(
+                        TabularTableInfo(
+                            table_name=tname,
+                            source_file=fp.name,
+                            sheet_name=sq_table,
+                            row_count=row_cnt,
+                            columns=cols_info,
+                            sample_rows=samples,
+                        )
+                    )
+            finally:
+                sconn.close()
 
     return conn, tables
 

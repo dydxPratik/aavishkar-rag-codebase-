@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
+import sqlite3
+import xml.etree.ElementTree as ET
+import zipfile
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -238,7 +242,7 @@ def parse_csv(file_path: Path, rows_per_section: int = 3) -> list[ParsedSection]
         if not reader.fieldnames:
             return []
 
-        cleaned_rows = (
+        cleaned_rows = [
             (
                 row_idx,
                 {
@@ -248,11 +252,12 @@ def parse_csv(file_path: Path, rows_per_section: int = 3) -> list[ParsedSection]
                 },
             )
             for row_idx, row in enumerate(reader, start=1)
-        )
+        ]
+        effective_batch = 15 if (rows_per_section == 3 and len(cleaned_rows) > 250) else rows_per_section
         return _batch_tabular_rows(
             source_name=source_name,
             rows=cleaned_rows,
-            rows_per_section=rows_per_section,
+            rows_per_section=effective_batch,
         )
 
 
@@ -425,6 +430,152 @@ def parse_image(file_path: Path) -> list[ParsedSection]:
     ]
 
 
+def parse_docx(file_path: Path) -> list[ParsedSection]:
+    """Extract paragraphs and tables from a .docx Word document."""
+    if not file_path.exists() or file_path.stat().st_size == 0:
+        raise ValueError(f"Empty or missing DOCX file: {file_path.name}")
+
+    lines: list[str] = []
+    try:
+        from docx import Document  # type: ignore[import-not-found]
+
+        doc = Document(str(file_path))
+        for para in doc.paragraphs:
+            text = para.text.strip()
+            if text:
+                lines.append(text)
+        for table in doc.tables:
+            for row in table.rows:
+                cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+                if any(cells):
+                    lines.append(" | ".join(cells))
+    except ImportError:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            xml_bytes = zf.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+        for p in root.findall(".//w:p", ns):
+            texts = [t.text for t in p.findall(".//w:t", ns) if t.text]
+            joined = "".join(texts).strip()
+            if joined:
+                lines.append(joined)
+
+    content = "\n".join(lines).strip()
+    if not content:
+        return []
+    return [ParsedSection(source_file=file_path.name, page_or_section="Document Body", text=content)]
+
+
+def _format_json_record(item: object, compact: bool = False) -> str:
+    if isinstance(item, dict):
+        sep = " | " if compact else "\n"
+        return sep.join(
+            f"{k}: {json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}"
+            for k, v in item.items()
+        )
+    return json.dumps(item, ensure_ascii=False, indent=None if compact else 2)
+
+
+def parse_json(file_path: Path) -> list[ParsedSection]:
+    """Parse structured JSON or JSON-Lines (NDJSON) files into readable sections."""
+    raw = file_path.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        data = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    source_name = file_path.name
+
+    if isinstance(data, list):
+        if not data:
+            return []
+        sections: list[ParsedSection] = []
+        compact = len(data) > 250
+        batch_size = 18 if compact else 10
+        joiner = "\n" if compact else "\n\n---\n\n"
+        for start in range(0, len(data), batch_size):
+            batch = data[start : start + batch_size]
+            body = joiner.join(_format_json_record(rec, compact=compact) for rec in batch)
+            sections.append(
+                ParsedSection(
+                    source_file=source_name,
+                    page_or_section=f"Records {start + 1}-{start + len(batch)}",
+                    text=body,
+                )
+            )
+        return sections
+
+    formatted = json.dumps(data, ensure_ascii=False, indent=2)
+    return [ParsedSection(source_file=source_name, page_or_section="JSON Root", text=formatted)]
+
+
+def parse_log(file_path: Path) -> list[ParsedSection]:
+    """Parse plain-text log files in line-numbered blocks."""
+    raw = file_path.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw:
+        return []
+    lines = raw.splitlines()
+    sections: list[ParsedSection] = []
+    block_size = 60
+    for start in range(0, len(lines), block_size):
+        block = "\n".join(lines[start : start + block_size]).strip()
+        if block:
+            sections.append(
+                ParsedSection(
+                    source_file=file_path.name,
+                    page_or_section=f"Lines {start + 1}-{start + min(block_size, len(lines) - start)}",
+                    text=block,
+                )
+            )
+    return sections
+
+
+def parse_sqlite_db(file_path: Path) -> list[ParsedSection]:
+    """Extract table schemas and rows from a SQLite .db file in read-only mode."""
+    if not file_path.exists() or file_path.stat().st_size == 0:
+        raise ValueError(f"Empty or missing SQLite DB: {file_path.name}")
+    sections: list[ParsedSection] = []
+    uri = f"file:{file_path.resolve().as_posix()}?mode=ro"
+    with sqlite3.connect(uri, uri=True) as conn:
+        tables = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ).fetchall()
+        ]
+        for table in tables:
+            cols_info = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+            col_names = [c[1] for c in cols_info]
+            col_types = ", ".join(f"{c[1]} ({c[2] or 'TEXT'})" for c in cols_info)
+            rows = conn.execute(f'SELECT * FROM "{table}" LIMIT 500').fetchall()
+            if not rows:
+                sections.append(
+                    ParsedSection(
+                        source_file=file_path.name,
+                        page_or_section=f"Table: {table}",
+                        text=f"Table {table} | Columns: {col_types}\n(0 rows)",
+                    )
+                )
+                continue
+            batch_size = 40
+            for start in range(0, len(rows), batch_size):
+                batch = rows[start : start + batch_size]
+                header = f"Table: {table} | Columns: {col_types}\n" + " | ".join(col_names)
+                body_lines = [
+                    " | ".join("" if v is None else str(v) for v in r)
+                    for r in batch
+                ]
+                sections.append(
+                    ParsedSection(
+                        source_file=file_path.name,
+                        page_or_section=f"Table: {table} (Rows {start + 1}-{start + len(batch)})",
+                        text=header + "\n" + "\n".join(body_lines),
+                    )
+                )
+    return sections
+
+
 def parse_file(file_path: Path) -> list[ParsedSection]:
     """Dispatch a file to the appropriate format parser."""
     suffix = file_path.suffix.lower()
@@ -432,14 +583,22 @@ def parse_file(file_path: Path) -> list[ParsedSection]:
         raise ValueError(f"Unsupported file extension '{suffix}' for {file_path.name}")
     if suffix == ".pdf":
         return parse_pdf(file_path)
+    if suffix == ".docx":
+        return parse_docx(file_path)
     if suffix == ".md":
         return parse_markdown(file_path)
     if suffix == ".txt":
         return parse_txt(file_path)
+    if suffix == ".log":
+        return parse_log(file_path)
+    if suffix == ".json":
+        return parse_json(file_path)
     if suffix == ".csv":
         return parse_csv(file_path)
     if suffix in (".xlsx", ".xlsm"):
         return parse_excel(file_path)
+    if suffix == ".db":
+        return parse_sqlite_db(file_path)
     if suffix in IMAGE_EXTENSIONS:
         return parse_image(file_path)
     raise ValueError(f"Unhandled extension: {suffix}")

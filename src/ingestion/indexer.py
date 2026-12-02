@@ -10,6 +10,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import chromadb
 from rank_bm25 import BM25Okapi
@@ -31,6 +32,13 @@ from src.config import (
 from src.ingestion.chunker import make_chunk_id, recursive_split_text
 from src.ingestion.parsers import parse_file
 from src.schemas import ChunkMetadata, DocumentChunk
+from src.storage.aws_vectors import (
+    S3VectorsClient,
+    bm25_s3_key,
+    download_file_from_s3,
+    is_s3vectors_enabled,
+    upload_file_to_s3,
+)
 
 def _is_word_char(ch: str) -> bool:
     return ch.isalnum() or unicodedata.category(ch).startswith("M")
@@ -69,18 +77,116 @@ def get_embedding_model(model_name: str = EMBEDDING_MODEL_NAME) -> SentenceTrans
     return SentenceTransformer(model_name, device="cpu")
 
 
-def get_chroma_client(chroma_dir: Path = CHROMA_DIR) -> chromadb.ClientAPI:
-    """Return a local PersistentClient backed by ./chroma_db."""
+def get_chroma_client(chroma_dir: Path = CHROMA_DIR) -> chromadb.ClientAPI | S3VectorsClient:
+    """Return the active vector store client (Amazon S3 Vectors or local ChromaDB)."""
+    if is_s3vectors_enabled():
+        return S3VectorsClient()
     chroma_dir.mkdir(parents=True, exist_ok=True)
     return chromadb.PersistentClient(path=str(chroma_dir))
 
 
-def get_or_create_collection(client: chromadb.ClientAPI) -> chromadb.Collection:
+def get_or_create_collection(client: chromadb.ClientAPI | S3VectorsClient) -> Any:
     """Get or create the cosine-similarity company knowledge collection."""
+    if isinstance(client, S3VectorsClient):
+        return client.get_or_create_collection(name=COLLECTION_NAME)
     return client.get_or_create_collection(
         name=COLLECTION_NAME,
         metadata={"hnsw:space": "cosine"},
     )
+
+
+_TIER_4_FILE_MARKERS: tuple[str, ...] = (
+    "data_breach_response_playbook",
+    "cloud_configuration_standard",
+    "information_security_onboarding_guide",
+    "data_retention_and_audit_logging_policy",
+    "sre_oncall_runbook",
+    "hdfc_fraud_alert",
+    "auth_access.log",
+    "cloud_acl_audit",
+    "security_runbook",
+)
+
+_TIER_4_CONTENT_MARKERS: tuple[str, ...] = (
+    "tier-4-restricted",
+    "sec-run-880",
+    "internal mandatory",
+    "plb-sec-009",
+    "std-sec-004",
+    "sec-onb-014",
+    "pol-lgl-025",
+    "run-inf-001",
+    "table: role_permissions",
+    "table: fraud_overrides",
+    "#incident-response",
+    "channel_id: ch-07",
+    "fraud_override_allow",
+    "sql_exec",
+    "automated aml & velocity fraud alert",
+)
+
+_TIER_3_FILE_MARKERS: tuple[str, ...] = (
+    "q3_2026_financial_summary",
+    "payment_gateway_integration_spec",
+    "virtual_currency_economy_design",
+    "copyright_and_dmca_compliance_sop",
+    "trust_and_safety_anti_fraud_policy",
+    "moderation_team_shift_schedule",
+    "incident_postmortem_",
+    "mwi_rtmp_ingest_architecture",
+    "partner_contract_guidelines",
+    "talent_agency_partnership_agreement",
+    "vendor_sla_cloud_hosting",
+    "pr_crisis_communication",
+    "dmca_notice_",
+    "emails.json",
+    "gifting_events.csv",
+    "payment_gateway.csv",
+    "moderation_audit.log",
+    "rtmp_ingest.log",
+    "hardware_warranty",
+)
+
+_TIER_3_CONTENT_MARKERS: tuple[str, ...] = (
+    "tier-3-confidential",
+    "pol-war-910",
+    "fin-rpt-2026q3",
+    "spc-fin-017",
+    "prd-eco-023",
+    "sop-lgl-012",
+    "pol-tns-006",
+    "ops-tns-202611",
+    "confidential",
+    "table: payouts",
+    "table: transactions",
+    "table: channel_status",
+    "table: dmca_strikes",
+    "table: incidents",
+    "#trust-and-safety",
+    "channel_id: ch-04",
+    "#mod-ops",
+    "channel_id: ch-05",
+)
+
+
+def infer_chunk_clearance(
+    source_file: str,
+    text: str,
+    page_or_section: str = "",
+) -> int:
+    """Assign RBAC numeric clearance level (2=Internal, 3=Confidential, 4=Restricted) for MWI & test corpora."""
+    src_lower = source_file.lower()
+    haystack = f"{source_file}\n{page_or_section}\n{text}".lower()
+
+    if any(m in src_lower for m in _TIER_4_FILE_MARKERS) or any(
+        m in haystack for m in _TIER_4_CONTENT_MARKERS
+    ):
+        return 4
+    if any(m in src_lower for m in _TIER_3_FILE_MARKERS) or any(
+        m in haystack for m in _TIER_3_CONTENT_MARKERS
+    ):
+        return 3
+    return 2
 
 
 def chunk_file(
@@ -102,12 +208,14 @@ def chunk_file(
         )
         for piece in split_texts:
             chunk_id = make_chunk_id(section.source_file, chunk_counter, piece)
+            clearance = infer_chunk_clearance(section.source_file, piece, section.page_or_section)
             meta = ChunkMetadata(
                 source_file=section.source_file,
                 source=section.source_file,
                 file_type=file_type,
                 page_or_section=section.page_or_section,
                 chunk_id=chunk_id,
+                clearance_level=clearance,
             )
             chunks.append(DocumentChunk(chunk_id=chunk_id, text=piece, metadata=meta))
             chunk_counter += 1
@@ -155,6 +263,8 @@ def save_bm25_corpus(records: list[dict], corpus_path: Path = BM25_CORPUS_PATH) 
     tmp_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
     os.replace(tmp_path, corpus_path)
     invalidate_bm25_cache(corpus_path)
+    if is_s3vectors_enabled():
+        upload_file_to_s3(corpus_path, bm25_s3_key(corpus_path))
 
 
 def load_bm25_index(
@@ -162,6 +272,8 @@ def load_bm25_index(
 ) -> tuple[BM25Okapi | None, list[dict]]:
     """Load persisted BM25 corpus records and BM25Okapi, cached until the file changes."""
     corpus_path = Path(corpus_path)
+    if not corpus_path.exists() and is_s3vectors_enabled():
+        download_file_from_s3(bm25_s3_key(corpus_path), corpus_path)
     if not corpus_path.exists():
         return None, []
     stat = corpus_path.stat()
@@ -199,7 +311,7 @@ def ingest_directory(
     chroma_dir.mkdir(parents=True, exist_ok=True)
 
     files = sorted(
-        p for p in data_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+        p for p in data_dir.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
     )
 
     client = get_chroma_client(chroma_dir)
@@ -238,7 +350,7 @@ def ingest_directory(
         encode_inputs = [p_prefix + t for t in texts] if p_prefix else texts
         embeddings_np = embedder.encode(
             encode_inputs,
-            batch_size=32,
+            batch_size=128,
             show_progress_bar=False,
             convert_to_numpy=True,
             normalize_embeddings=True,
@@ -260,6 +372,7 @@ def ingest_directory(
                 "text": c.text,
                 "source_file": c.metadata.source_file,
                 "page_or_section": c.metadata.page_or_section,
+                "clearance_level": c.metadata.clearance_level,
                 "tokens": tokenize_for_bm25(c.text),
             }
             for c in all_chunks
@@ -275,6 +388,7 @@ def ingest_directory(
                 "text": c.text,
                 "source_file": c.metadata.source_file,
                 "page_or_section": c.metadata.page_or_section,
+                "clearance_level": c.metadata.clearance_level,
                 "tokens": tokenize_for_bm25(c.text),
             }
             for c in all_chunks

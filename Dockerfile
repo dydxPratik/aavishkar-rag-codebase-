@@ -18,7 +18,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN pip install --no-cache-dir uv
 
 COPY pyproject.toml uv.lock* README.md ./
-RUN uv pip install --system --no-cache .
+RUN uv pip install --system --no-cache --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match .
 
 COPY src/ ./src/
 COPY run_server.py ./

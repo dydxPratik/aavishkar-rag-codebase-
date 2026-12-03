@@ -11,6 +11,8 @@ wheels/
 
 # Secrets & local vector DB
 .env
+*.pem
+ec2_deployment_info.json
 chroma_db/
 
 # Frontend build & dependencies

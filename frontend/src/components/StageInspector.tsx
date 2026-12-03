@@ -115,9 +115,9 @@ const STAGE_DESCRIPTIONS: Record<string, { title: string; module: string; summar
 
 function KV({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800/90 bg-zinc-50/70 dark:bg-zinc-900/60 px-2.5 py-2">
-      <div className="text-[10px] uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{label}</div>
-      <div className="mt-0.5 font-mono text-xs font-medium text-zinc-900 dark:text-zinc-100 break-words">
+    <div className="rounded-xl border border-white/[0.06] bg-[#131314]/70 px-3 py-2">
+      <div className="text-[10px] uppercase tracking-wider text-[#8e918f]">{label}</div>
+      <div className="mt-0.5 font-mono text-xs font-medium text-[#e3e3e3] break-words">
         {value ?? '—'}
       </div>
     </div>
@@ -175,42 +175,42 @@ export const StageInspector: React.FC<StageInspectorProps> = ({
   const meta = stageState?.metadata || {};
 
   return (
-    <div className="flex h-full flex-col bg-white dark:bg-[#101014]">
+    <div className="flex h-full flex-col bg-[#1e1f20] text-[#e3e3e3]">
       {/* Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 px-4 py-3">
+      <div className="flex items-start justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <h3 className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">{info.title}</h3>
+            <h3 className="truncate text-sm font-medium text-[#e3e3e3]">{info.title}</h3>
           </div>
-          <div className="mt-0.5 font-mono text-[11px] text-indigo-600 dark:text-indigo-400">{info.module}</div>
+          <div className="mt-0.5 font-mono text-[11px] text-[#a8c7fa]">{info.module}</div>
         </div>
         <button
           onClick={onClose}
-          className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          className="rounded-full p-1.5 text-[#8e918f] hover:bg-[#282a2c] hover:text-[#e3e3e3] transition"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
       {/* Mode Switcher */}
-      <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-4 py-2 text-xs">
-        <div className="flex gap-1 rounded-lg bg-zinc-100 dark:bg-zinc-900 p-0.5 border border-zinc-200 dark:border-zinc-800">
+      <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-2 text-xs">
+        <div className="flex gap-1 rounded-full bg-[#131314] p-0.5 border border-white/[0.06]">
           <button
             onClick={() => setTab('formatted')}
-            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+            className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
               tab === 'formatted'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-sm'
-                : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
+                ? 'bg-[#282a2c] text-[#e3e3e3] shadow-sm'
+                : 'text-[#8e918f] hover:text-[#c4c7c5]'
             }`}
           >
             Contextual Details
           </button>
           <button
             onClick={() => setTab('raw')}
-            className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+            className={`flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium transition ${
               tab === 'raw'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-sm'
-                : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
+                ? 'bg-[#282a2c] text-[#e3e3e3] shadow-sm'
+                : 'text-[#8e918f] hover:text-[#c4c7c5]'
             }`}
           >
             <Code2 className="h-3 w-3" /> Raw JSON
@@ -218,7 +218,7 @@ export const StageInspector: React.FC<StageInspectorProps> = ({
         </div>
 
         {stageState?.duration_ms !== null && stageState?.duration_ms !== undefined && (
-          <span className="flex items-center gap-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+          <span className="flex items-center gap-1 font-mono text-[11px] text-[#8e918f]">
             <Clock className="h-3 w-3" />
             {stageState.duration_ms.toFixed(1)} ms
           </span>
@@ -227,12 +227,12 @@ export const StageInspector: React.FC<StageInspectorProps> = ({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-        <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed">{info.summary}</p>
+        <p className="text-[#c4c7c5] leading-relaxed">{info.summary}</p>
 
         {!stageState ? (
-          <div className="rounded-lg border border-dashed border-zinc-300 dark:border-zinc-800 p-4 text-center text-zinc-500">
+          <div className="rounded-xl border border-dashed border-white/[0.1] p-4 text-center text-[#8e918f]">
             No active telemetry for this stage in the selected run. Trigger an{' '}
-            <span className="font-semibold text-zinc-700 dark:text-zinc-300">
+            <span className="font-semibold text-[#e3e3e3]">
               {stageId.startsWith('file_') || stageId.includes('indexing') || stageId.includes('parser') || stageId.includes('ocr') || stageId.includes('chunking') || stageId === 'embedding_generation'
                 ? 'Ingestion Run'
                 : 'Query Run'}
@@ -240,24 +240,24 @@ export const StageInspector: React.FC<StageInspectorProps> = ({
             to populate live execution metrics.
           </div>
         ) : tab === 'raw' ? (
-          <pre className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-200">
+          <pre className="overflow-x-auto rounded-xl border border-white/[0.06] bg-[#131314] p-3 font-mono text-[11px] text-[#e3e3e3]">
             {JSON.stringify(stageState, null, 2)}
           </pre>
         ) : (
           <>
             {/* Status Banner */}
-            <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 p-3">
+            <div className="rounded-xl border border-white/[0.06] bg-[#131314]/70 p-3">
               <div className="flex items-center justify-between">
-                <span className="font-mono text-[11px] uppercase font-semibold text-zinc-700 dark:text-zinc-300">
+                <span className="font-mono text-[11px] uppercase font-semibold text-[#c4c7c5]">
                   Status: {stageState.status}
                 </span>
                 {stageState.started_at && (
-                  <span className="font-mono text-[10px] text-zinc-500">
+                  <span className="font-mono text-[10px] text-[#8e918f]">
                     {new Date(stageState.started_at).toLocaleTimeString()}
                   </span>
                 )}
               </div>
-              <div className="mt-1 text-zinc-700 dark:text-zinc-300">{stageState.message}</div>
+              <div className="mt-1 text-[#c4c7c5]">{stageState.message}</div>
             </div>
 
             {/* Stage-Specific Rich Views */}

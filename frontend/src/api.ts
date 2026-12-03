@@ -57,6 +57,7 @@ export async function startQueryRun(params: {
   dense_top_k?: number;
   bm25_top_k?: number;
   rrf_k?: number;
+  chat_history?: Array<{ role: string; content: string }>;
 }): Promise<{ run_id: string; run: RunRecord }> {
   return checkJson(
     await fetch('/api/query/start', {

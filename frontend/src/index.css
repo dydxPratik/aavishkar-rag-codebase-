@@ -4,22 +4,16 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
-    --surface-bg: #fafafa;
-    --surface-panel: #ffffff;
-    --surface-elevated: #f4f4f5;
-    --border-subtle: #e4e4e7;
-    --text-primary: #09090b;
-    --text-muted: #52525b;
-  }
-
+  :root,
   html.dark {
-    --surface-bg: #09090b;
-    --surface-panel: #101014;
-    --surface-elevated: #18181d;
-    --border-subtle: #232329;
-    --text-primary: #f4f4f5;
-    --text-muted: #a1a1aa;
+    --surface-bg: #131314;
+    --surface-panel: #1e1f20;
+    --surface-elevated: #282a2c;
+    --border-subtle: #333537;
+    --text-primary: #e3e3e3;
+    --text-secondary: #c4c7c5;
+    --text-muted: #8e918f;
+    --accent-blue: #a8c7fa;
   }
 
   body {
@@ -29,7 +23,7 @@
   }
 }
 
-/* Custom sleek scrollbars */
+/* Custom sleek Gemini-style scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -38,11 +32,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(113, 113, 122, 0.35);
+  background: rgba(196, 199, 197, 0.2);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(113, 113, 122, 0.6);
+  background: rgba(196, 199, 197, 0.38);
 }
 
 /* React Flow theme refinements */
@@ -50,22 +44,23 @@
   display: none !important;
 }
 .react-flow__controls {
-  box-shadow: none !important;
-  border: 1px solid var(--border-subtle) !important;
-  border-radius: 8px !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 12px !important;
   overflow: hidden;
 }
 .react-flow__controls-button {
-  background: var(--surface-panel) !important;
-  color: var(--text-primary) !important;
-  border-bottom: 1px solid var(--border-subtle) !important;
+  background: #1e1f20 !important;
+  color: #c4c7c5 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
   fill: currentColor !important;
 }
 .react-flow__controls-button:hover {
-  background: var(--surface-elevated) !important;
+  background: #282a2c !important;
+  color: #e3e3e3 !important;
 }
 .react-flow__minimap {
-  background-color: var(--surface-panel) !important;
-  border: 1px solid var(--border-subtle) !important;
-  border-radius: 8px !important;
+  background-color: #1e1f20 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 12px !important;
 }

@@ -28,7 +28,16 @@ from src.ingestion.indexer import (
     load_bm25_index,
     tokenize_for_bm25,
 )
+from src.retrieval.accuracy_booster import (
+    augment_bm25_candidates,
+    diversify_hits,
+    extract_query_codes,
+    format_passage_for_reranker,
+    select_top_n_with_anchor_coverage,
+    stitch_neighbor_chunks,
+)
 from src.schemas import RetrievedChunk
+from src.storage.aws_vectors import is_s3vectors_enabled
 
 
 @lru_cache(maxsize=1)
@@ -130,19 +139,23 @@ def hybrid_retrieve_and_rerank(
         normalize_embeddings=True,
     )
 
-    n_dense = min(dense_top_k, total_docs)
+    dense_fetch_k = (
+        min(dense_top_k, 30, total_docs)
+        if is_s3vectors_enabled()
+        else min(max(dense_top_k * 2, 32), total_docs)
+    )
     where_filter = {"clearance_level": {"$lte": user_clearance}} if user_clearance < 4 else None
     try:
         chroma_res = collection.query(
             query_embeddings=[query_embedding.tolist()],
-            n_results=n_dense,
+            n_results=dense_fetch_k,
             where=where_filter,
             include=["documents", "metadatas", "distances"],
         )
     except Exception:
         chroma_res = {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
 
-    dense_hits: list[dict] = []
+    raw_dense_hits: list[dict] = []
     if chroma_res["ids"] and chroma_res["ids"][0]:
         for cid, doc_text, meta, dist in zip(
             chroma_res["ids"][0],
@@ -152,7 +165,7 @@ def hybrid_retrieve_and_rerank(
         ):
             if int(meta.get("clearance_level", 2)) > user_clearance:
                 continue
-            dense_hits.append(
+            raw_dense_hits.append(
                 {
                     "chunk_id": cid,
                     "text": doc_text,
@@ -161,9 +174,11 @@ def hybrid_retrieve_and_rerank(
                     "dense_score": 1.0 - float(dist),
                 }
             )
+    dense_hits = diversify_hits(raw_dense_hits, target_k=dense_top_k, query=cleaned_query)
 
-    # 2. Sparse Keyword Search (BM25Okapi + RBAC clearance filter)
+    # 2. Sparse Keyword Search (BM25Okapi + RBAC clearance filter + Anchored/Stem Expansion)
     bm25_hits: list[dict] = []
+    anchored_sources: set[str] = set()
     bm25_index, corpus_records = load_bm25_index(corpus_path)
     if bm25_index is not None and corpus_records:
         query_tokens = tokenize_for_bm25(cleaned_query)
@@ -175,34 +190,47 @@ def hybrid_retrieve_and_rerank(
                 if float(score) > 0.0 and int(corpus_records[idx].get("clearance_level", 2)) <= user_clearance
             ]
             scored_indices.sort(key=lambda pair: pair[1], reverse=True)
-            for idx, score in scored_indices[:bm25_top_k]:
-                rec = corpus_records[idx]
-                bm25_hits.append(
-                    {
-                        "chunk_id": rec["chunk_id"],
-                        "text": rec["text"],
-                        "source_file": rec["source_file"],
-                        "page_or_section": rec["page_or_section"],
-                        "bm25_score": score,
-                    }
-                )
+            raw_bm25_hits = [
+                {
+                    "chunk_id": corpus_records[idx]["chunk_id"],
+                    "text": corpus_records[idx]["text"],
+                    "source_file": corpus_records[idx]["source_file"],
+                    "page_or_section": corpus_records[idx]["page_or_section"],
+                    "bm25_score": score,
+                }
+                for idx, score in scored_indices[: max(bm25_top_k * 3, 60)]
+            ]
+            base_bm25 = diversify_hits(raw_bm25_hits, target_k=bm25_top_k, query=cleaned_query)
+            bm25_hits, anchored_sources = augment_bm25_candidates(
+                query=cleaned_query,
+                base_bm25_hits=base_bm25,
+                corpus_records=corpus_records,
+                bm25_index=bm25_index,
+                user_clearance=user_clearance,
+                target_k=bm25_top_k,
+            )
 
     # 3. Reciprocal Rank Fusion (RRF)
     fused_candidates = reciprocal_rank_fusion(dense_hits, bm25_hits, rrf_k=rrf_k)
     if not fused_candidates:
         return []
 
-    # 4. Local CPU Cross-Encoder Reranking via FlashRank
+    # 4. Local CPU Cross-Encoder Reranking via FlashRank (with document provenance header)
     ranker = get_reranker()
     candidate_by_id = {c.chunk_id: c for c in fused_candidates}
-    passages = [{"id": c.chunk_id, "text": c.text} for c in fused_candidates]
+    q_codes = extract_query_codes(cleaned_query)
+    passages = [
+        {"id": c.chunk_id, "text": format_passage_for_reranker(c, anchored_sources, q_codes)}
+        for c in fused_candidates
+    ]
 
     reranked_passages = ranker.rerank(RerankRequest(query=cleaned_query, passages=passages))
 
-    final_results: list[RetrievedChunk] = []
-    for item in reranked_passages[:top_n]:
+    all_reranked: list[RetrievedChunk] = []
+    for item in reranked_passages:
         chunk = candidate_by_id[item["id"]]
         chunk.rerank_score = round(float(item["score"]), 4)
-        final_results.append(chunk)
+        all_reranked.append(chunk)
 
-    return final_results
+    selected_top = select_top_n_with_anchor_coverage(all_reranked, top_n=top_n, anchored_sources=anchored_sources)
+    return stitch_neighbor_chunks(selected_top, corpus_records=corpus_records or [], user_clearance=user_clearance)

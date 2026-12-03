@@ -48,10 +48,10 @@ CHUNK_SIZE: int = 700
 CHUNK_OVERLAP: int = 120
 
 # Hybrid Retrieval & Reranking
-DENSE_TOP_K: int = 12
-BM25_TOP_K: int = 12
+DENSE_TOP_K: int = 28
+BM25_TOP_K: int = 28
 RRF_K: int = 60
-RERANK_TOP_N: int = 6
+RERANK_TOP_N: int = 7
 
 # Role-Based Access Control (RBAC) Clearance Tiers (MWI Enterprise Hierarchy)
 CLEARANCE_TIERS: dict[int, str] = {

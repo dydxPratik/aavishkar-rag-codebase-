@@ -18,40 +18,40 @@
     "semantic_hash": "c735540bb63936a123bc867d950c9f69"
   },
   "frontend/src/App.tsx": {
-    "mtime": 1796203986.4030395,
-    "seen": 1796204064.8156002,
-    "ast_hash": "ad69d83404fd6f36095f23add7a9b590",
+    "mtime": 1796282451.6549907,
+    "seen": 1796282563.8608649,
+    "ast_hash": "36733905ea7cc2e18f9266137d441ab5",
     "semantic_hash": ""
   },
   "frontend/src/api.ts": {
-    "mtime": 1795809463.0619445,
-    "seen": 1795940117.3108206,
-    "ast_hash": "3561b285d1bcb9437d3d0f3a0691e948",
-    "semantic_hash": "3561b285d1bcb9437d3d0f3a0691e948"
+    "mtime": 1796282447.8190913,
+    "seen": 1796282563.8608701,
+    "ast_hash": "a75652c28e5bceb4ce6329bf57d52025",
+    "semantic_hash": ""
   },
   "frontend/src/components/PipelineCanvas.tsx": {
-    "mtime": 1796203988.287724,
-    "seen": 1796204064.8156145,
-    "ast_hash": "c14bf3abd970dbbe2073849fe56af910",
+    "mtime": 1796279056.480785,
+    "seen": 1796279118.5145717,
+    "ast_hash": "9ed1d9bfbe25cc52cf00a56ee9f2f687",
     "semantic_hash": ""
   },
   "frontend/src/components/PipelineNode.tsx": {
-    "mtime": 1795808180.033059,
-    "seen": 1795940117.3108242,
-    "ast_hash": "b2dfa0a5eb4ddcaac8fa709db07b790f",
-    "semantic_hash": "b2dfa0a5eb4ddcaac8fa709db07b790f"
+    "mtime": 1796279058.1318524,
+    "seen": 1796279118.5145748,
+    "ast_hash": "04c32819a699dcc19f3c7aa3af19c68e",
+    "semantic_hash": ""
   },
   "frontend/src/components/StageInspector.tsx": {
-    "mtime": 1796201186.686334,
-    "seen": 1796201273.3698602,
-    "ast_hash": "bf1cb05002ebd32b0a79dd5abed899ce",
+    "mtime": 1796279061.046586,
+    "seen": 1796279118.5145774,
+    "ast_hash": "5fd483155586469f8656af6d7841c4be",
     "semantic_hash": ""
   },
   "frontend/src/index.css": {
-    "mtime": 1795754236.5780408,
-    "seen": 1795940117.310827,
-    "ast_hash": "96dd67ad80dbb3e7a82fce2afd4a0bff",
-    "semantic_hash": "96dd67ad80dbb3e7a82fce2afd4a0bff"
+    "mtime": 1796278768.0500178,
+    "seen": 1796279118.5145795,
+    "ast_hash": "451f0eda606990187a7e14ea50ef0cad",
+    "semantic_hash": ""
   },
   "frontend/src/main.tsx": {
     "mtime": 1795754502.597816,
@@ -138,9 +138,9 @@
     "semantic_hash": "54f76b54a62ddeabc10c8c218cdaa431"
   },
   "src/api/server.py": {
-    "mtime": 1796200940.8865194,
-    "seen": 1796201273.3699133,
-    "ast_hash": "8154a6840f7b2b5ce65cdc18a51047cb",
+    "mtime": 1796282446.1693127,
+    "seen": 1796282563.8609283,
+    "ast_hash": "fe7bcb0a7a2de63ee378141880050c02",
     "semantic_hash": ""
   },
   "src/api/telemetry.py": {
@@ -150,9 +150,9 @@
     "semantic_hash": ""
   },
   "src/api/traced_pipeline.py": {
-    "mtime": 1796207211.9276724,
-    "seen": 1796207274.5367522,
-    "ast_hash": "b3dd2c09fba039af865ba316578ddd63",
+    "mtime": 1796282953.8711562,
+    "seen": 1796283152.904783,
+    "ast_hash": "0e498f9240fe8e97844d7f48a3beea5e",
     "semantic_hash": ""
   },
   "src/cli.py": {
@@ -162,9 +162,9 @@
     "semantic_hash": "ea988a0918d944b0b7be4aa954709724"
   },
   "src/config.py": {
-    "mtime": 1796203812.0241337,
-    "seen": 1796204064.8157604,
-    "ast_hash": "ef66d8dd9d7d738738af49b880aaeea3",
+    "mtime": 1796282179.4880178,
+    "seen": 1796282563.8609364,
+    "ast_hash": "9a0174c78e4d89c05cb736dddce274e7",
     "semantic_hash": ""
   },
   "src/generation/__init__.py": {
@@ -174,9 +174,9 @@
     "semantic_hash": "686cc231733f9d2af7272656583f7660"
   },
   "src/generation/generator.py": {
-    "mtime": 1796207215.0014348,
-    "seen": 1796207274.536759,
-    "ast_hash": "c150a695ea138b6269d6d698d8a617b2",
+    "mtime": 1796282255.2833314,
+    "seen": 1796282563.8609405,
+    "ast_hash": "27bfcdbf116e93538bcfee11ddf1ed71",
     "semantic_hash": ""
   },
   "src/ingestion/__init__.py": {
@@ -210,10 +210,10 @@
     "semantic_hash": "6746f23428879b51460dfd8407832af8"
   },
   "src/retrieval/hybrid_retriever.py": {
-    "mtime": 1795809353.9070156,
-    "seen": 1795940117.3108687,
-    "ast_hash": "ebf99afaa33caf8a5bee2bd1ebc3821b",
-    "semantic_hash": "ebf99afaa33caf8a5bee2bd1ebc3821b"
+    "mtime": 1796282950.8408372,
+    "seen": 1796283152.9048088,
+    "ast_hash": "e083c84c30bd33f834ddfaae0ad53939",
+    "semantic_hash": ""
   },
   "src/retrieval/tabular_sql.py": {
     "mtime": 1796207193.4198759,
@@ -348,10 +348,10 @@
     "semantic_hash": "a53c7c50d6bbe580f6694948a3571483"
   },
   "frontend/index.html": {
-    "mtime": 1795753744.7880082,
-    "seen": 1795940117.3109057,
-    "ast_hash": "54f70b17b5bdb53ca1903c7a6fdd967a",
-    "semantic_hash": "54f70b17b5bdb53ca1903c7a6fdd967a"
+    "mtime": 1796278766.1186254,
+    "seen": 1796279118.51472,
+    "ast_hash": "284edd72c7b72bb882119de23e460d4f",
+    "semantic_hash": ""
   },
   "src/ingestion/Untitled-1.md": {
     "mtime": 1795629870.450859,
@@ -396,9 +396,9 @@
     "semantic_hash": ""
   },
   "src/storage/aws_vectors.py": {
-    "mtime": 1796206839.4732585,
-    "seen": 1796206866.378838,
-    "ast_hash": "0c3d1cac0e32395c7e901b6f53fde4c5",
+    "mtime": 1796282181.2646027,
+    "seen": 1796282563.8609664,
+    "ast_hash": "f2785924c5d6d311e031a6e081bc03a1",
     "semantic_hash": ""
   },
   "tests/test_aws_vectors.py": {
@@ -603,6 +603,30 @@
     "mtime": 1796199741.698384,
     "seen": 1796200448.0329826,
     "ast_hash": "8fef3671023b9f18381791eb36807161",
+    "semantic_hash": ""
+  },
+  "scripts/deploy_ec2.py": {
+    "mtime": 1796208144.646976,
+    "seen": 1796208286.0646484,
+    "ast_hash": "6fd7c4f9f7c60768c5be5afd81a40a86",
+    "semantic_hash": ""
+  },
+  "data/id_card.jpg": {
+    "mtime": 1796279207.325766,
+    "seen": 1796279636.6022546,
+    "ast_hash": "05a96c208d1aed9cdacfdcbb600887ac",
+    "semantic_hash": ""
+  },
+  "src/retrieval/accuracy_booster.py": {
+    "mtime": 1796283320.7153034,
+    "seen": 1796283378.7448626,
+    "ast_hash": "5143cd73dc423173d25b1c487d50c20e",
+    "semantic_hash": ""
+  },
+  "tests/test_accuracy_booster.py": {
+    "mtime": 1796282506.1276326,
+    "seen": 1796282563.860986,
+    "ast_hash": "c7ab68d00968ab6985919f50f450dd37",
     "semantic_hash": ""
   },
   "frontend/package-lock.json": {

@@ -203,16 +203,16 @@ export const PipelineCanvas: React.FC<PipelineCanvasProps> = ({
       const isDone = srcState === 'completed' && tgtState === 'completed';
       const isSkipped = srcState === 'skipped' || tgtState === 'skipped';
 
-      let stroke = darkMode ? '#3f3f46' : '#cbd5e1';
+      let stroke = darkMode ? '#3c4043' : '#cbd5e1';
       let strokeWidth = 2.0;
       if (isFlowing) {
-        stroke = '#6366f1';
+        stroke = '#a8c7fa';
         strokeWidth = 2.8;
       } else if (isDone) {
-        stroke = '#10b981';
-        strokeWidth = 2.3;
+        stroke = '#34d399';
+        strokeWidth = 2.2;
       } else if (isSkipped) {
-        stroke = darkMode ? '#27272a' : '#e2e8f0';
+        stroke = darkMode ? '#282a2c' : '#e2e8f0';
       }
 
       return {
@@ -236,10 +236,10 @@ export const PipelineCanvas: React.FC<PipelineCanvasProps> = ({
     });
 
     return { nodes: builtNodes, edges: builtEdges };
-  }, [activeRun, pipeline, selectedStageId, darkMode]);
+  }, [activeRun, pipeline, selectedStageId, darkMode, isS3Vectors]);
 
   return (
-    <div className="relative h-full w-full bg-zinc-50 dark:bg-[#09090b]">
+    <div className="relative h-full w-full bg-[#151618]">
       <ReactFlow
         key={pipeline}
         nodes={nodes}
@@ -258,7 +258,7 @@ export const PipelineCanvas: React.FC<PipelineCanvasProps> = ({
           variant={BackgroundVariant.Dots}
           gap={20}
           size={1.2}
-          color={darkMode ? '#27272a' : '#d4d4d8'}
+          color="#2a2c2f"
         />
         <Controls position="bottom-left" showInteractive={false} />
       </ReactFlow>

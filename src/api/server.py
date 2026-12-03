@@ -96,6 +96,7 @@ class QueryStartRequest(BaseModel):
     dense_top_k: int | None = Field(default=None, ge=1, le=50)
     bm25_top_k: int | None = Field(default=None, ge=1, le=50)
     rrf_k: int | None = Field(default=None, ge=1, le=200)
+    chat_history: list[dict[str, str]] | None = None
 
 
 class RetrievalExploreRequest(BaseModel):
@@ -402,6 +403,7 @@ async def api_start_query(req: QueryStartRequest) -> dict[str, Any]:
             "dense_top_k": dense_k,
             "bm25_top_k": bm25_k,
             "rrf_k": rrf_k,
+            "chat_history": req.chat_history,
         },
         daemon=True,
     ).start()

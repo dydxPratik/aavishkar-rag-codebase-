@@ -51,6 +51,16 @@ from src.ingestion.indexer import (
     tokenize_for_bm25,
 )
 from src.ingestion.parsers import ParsedSection, parse_file, validate_file_signature
+from src.retrieval.accuracy_booster import (
+    augment_bm25_candidates,
+    diversify_hits,
+    extract_query_codes,
+    format_passage_for_reranker,
+    needs_conversational_rewrite,
+    rewrite_conversational_query,
+    select_top_n_with_anchor_coverage,
+    stitch_neighbor_chunks,
+)
 from src.retrieval.hybrid_retriever import get_reranker, reciprocal_rank_fusion
 from src.retrieval.tabular_sql import (
     execute_tabular_sql_query,
@@ -528,12 +538,13 @@ def execute_traced_query(
     rrf_k: int = RRF_K,
     chroma_dir: Path = CHROMA_DIR,
     corpus_path: Path = BM25_CORPUS_PATH,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> None:
     """Execute the actual hybrid RAG + Groq pipeline while emitting live stage telemetry events."""
     run_t0 = time.perf_counter()
     current_stage = "query_input"
     try:
-        # 1. QUERY INPUT & VALIDATION
+        # 1. QUERY INPUT, VALIDATION & CONVERSATIONAL COREFERENCE RESOLUTION
         t0 = time.perf_counter()
         manager.emit(run_id, "query_input", "running", "Validating query and checking local index...")
         cleaned_query = query.strip()
@@ -544,6 +555,15 @@ def execute_traced_query(
         collection = get_or_create_collection(client)
         total_docs = collection.count()
 
+        search_query = cleaned_query
+        if total_docs > 0 and needs_conversational_rewrite(cleaned_query, chat_history):
+            search_query = rewrite_conversational_query(
+                cleaned_query,
+                chat_history,
+                get_groq_client(),
+                model=model,
+            )
+
         manager.emit(
             run_id,
             "query_input",
@@ -553,6 +573,8 @@ def execute_traced_query(
             metadata={
                 "raw_query": query,
                 "cleaned_query": cleaned_query,
+                "effective_search_query": search_query,
+                "conversational_rewrite_applied": search_query != cleaned_query,
                 "char_length": len(cleaned_query),
                 "word_count": len(cleaned_query.split()),
                 "indexed_chunks_available": total_docs,
@@ -593,10 +615,10 @@ def execute_traced_query(
         rerank_ms = 0.0
         sql_ms = 0.0
 
-        if has_aggregation_intent(cleaned_query):
+        if has_aggregation_intent(search_query):
             tab_conn, tab_tables = load_tabular_connection(DATA_DIR, user_clearance=user_clearance)
             try:
-                if should_route_to_tabular_sql(cleaned_query, tab_tables):
+                if should_route_to_tabular_sql(search_query, tab_tables):
                     manager.emit(
                         run_id,
                         "tabular_sql",
@@ -605,7 +627,7 @@ def execute_traced_query(
                     )
                     try:
                         sql_res = execute_tabular_sql_query(
-                            query=cleaned_query,
+                            query=search_query,
                             conn=tab_conn,
                             tables=tab_tables,
                             groq_client=get_groq_client(),
@@ -670,7 +692,7 @@ def execute_traced_query(
             active_q_prefix = emb_prof.get("query_prefix", "")
             manager.emit(run_id, "query_embedding", "running", f"Encoding query with {active_emb_model}...")
             embedder = get_embedding_model(active_emb_model)
-            prefixed_query = active_q_prefix + cleaned_query
+            prefixed_query = active_q_prefix + search_query
             q_vec_np = embedder.encode(
                 prefixed_query,
                 show_progress_bar=False,
@@ -695,7 +717,7 @@ def execute_traced_query(
                 },
             )
 
-            # 3. CHROMADB DENSE RETRIEVAL (WITH RBAC CLEARANCE FILTER)
+            # 3. CHROMADB / S3 VECTORS DENSE RETRIEVAL (WITH RBAC & SOURCE DIVERSITY)
             current_stage = "dense_retrieval"
             t0 = time.perf_counter()
             v_label = "Amazon S3 Vectors" if is_s3vectors_enabled() else "ChromaDB HNSW"
@@ -705,18 +727,22 @@ def execute_traced_query(
                 "running",
                 f"Querying {v_label} (top {dense_top_k}, clearance <= Tier {user_clearance})...",
             )
-            n_dense = min(dense_top_k, total_docs)
+            dense_fetch_k = (
+                min(dense_top_k, 30, total_docs)
+                if is_s3vectors_enabled()
+                else min(max(dense_top_k * 2, 32), total_docs)
+            )
             where_filter = {"clearance_level": {"$lte": user_clearance}} if user_clearance < 4 else None
             try:
                 chroma_res = collection.query(
                     query_embeddings=[q_vec_list],
-                    n_results=n_dense,
+                    n_results=dense_fetch_k,
                     where=where_filter,
                     include=["documents", "metadatas", "distances"],
                 )
             except Exception:
                 chroma_res = {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
-            dense_hits: list[dict[str, Any]] = []
+            raw_dense_hits: list[dict[str, Any]] = []
             if chroma_res["ids"] and chroma_res["ids"][0]:
                 for cid, doc_text, meta, dist in zip(
                     chroma_res["ids"][0],
@@ -726,7 +752,7 @@ def execute_traced_query(
                 ):
                     if int(meta.get("clearance_level", 2)) > user_clearance:
                         continue
-                    dense_hits.append(
+                    raw_dense_hits.append(
                         {
                             "chunk_id": cid,
                             "text": doc_text,
@@ -735,6 +761,7 @@ def execute_traced_query(
                             "dense_score": round(1.0 - float(dist), 4),
                         }
                     )
+            dense_hits = diversify_hits(raw_dense_hits, target_k=dense_top_k, query=search_query)
             dense_ms = (time.perf_counter() - t0) * 1000.0
             manager.emit(
                 run_id,
@@ -743,7 +770,7 @@ def execute_traced_query(
                 f"Retrieved {len(dense_hits)} dense candidate(s) (top cos={dense_hits[0]['dense_score'] if dense_hits else 0:.4f})",
                 duration_ms=dense_ms,
                 metadata={
-                    "technique": "HNSW Cosine Similarity",
+                    "technique": "HNSW Cosine Similarity + Source Diversity",
                     "requested_k": dense_top_k,
                     "retrieved_count": len(dense_hits),
                     "hits": [
@@ -760,12 +787,13 @@ def execute_traced_query(
                 },
             )
 
-            # 4. BM25 SPARSE KEYWORD RETRIEVAL
+            # 4. BM25 SPARSE KEYWORD RETRIEVAL (+ POLICY ANCHORING & SUB-QUERY EXPANSION)
             current_stage = "bm25_retrieval"
             t0 = time.perf_counter()
             manager.emit(run_id, "bm25_retrieval", "running", f"Scoring BM25Okapi lexical corpus (top {bm25_top_k})...")
             bm25_hits: list[dict[str, Any]] = []
-            query_tokens = tokenize_for_bm25(cleaned_query)
+            anchored_sources: set[str] = set()
+            query_tokens = tokenize_for_bm25(search_query)
             bm25_index, corpus_records = load_bm25_index(corpus_path)
 
             if bm25_index is not None and corpus_records and query_tokens:
@@ -779,17 +807,25 @@ def execute_traced_query(
                     key=lambda pair: pair[1],
                     reverse=True,
                 )
-                for idx, sc in scored_indices[:bm25_top_k]:
-                    rec = corpus_records[idx]
-                    bm25_hits.append(
-                        {
-                            "chunk_id": rec["chunk_id"],
-                            "text": rec["text"],
-                            "source_file": rec["source_file"],
-                            "page_or_section": rec["page_or_section"],
-                            "bm25_score": round(sc, 4),
-                        }
-                    )
+                raw_bm25 = [
+                    {
+                        "chunk_id": corpus_records[idx]["chunk_id"],
+                        "text": corpus_records[idx]["text"],
+                        "source_file": corpus_records[idx]["source_file"],
+                        "page_or_section": corpus_records[idx]["page_or_section"],
+                        "bm25_score": round(sc, 4),
+                    }
+                    for idx, sc in scored_indices[: max(bm25_top_k * 3, 60)]
+                ]
+                base_bm25 = diversify_hits(raw_bm25, target_k=bm25_top_k, query=search_query)
+                bm25_hits, anchored_sources = augment_bm25_candidates(
+                    query=search_query,
+                    base_bm25_hits=base_bm25,
+                    corpus_records=corpus_records,
+                    bm25_index=bm25_index,
+                    user_clearance=user_clearance,
+                    target_k=bm25_top_k,
+                )
             bm25_ms = (time.perf_counter() - t0) * 1000.0
             if not bm25_hits:
                 manager.emit(
@@ -808,8 +844,9 @@ def execute_traced_query(
                     f"Matched {len(bm25_hits)} keyword candidate(s) (top bm25={bm25_hits[0]['bm25_score']:.4f})",
                     duration_ms=bm25_ms,
                     metadata={
-                        "technique": "BM25Okapi + Hyphen-Code Tokenizer",
+                        "technique": "BM25Okapi + Stem/Sub-Query + Policy-ID Anchoring",
                         "query_tokens": query_tokens,
+                        "anchored_sources": sorted(anchored_sources),
                         "requested_k": bm25_top_k,
                         "retrieved_count": len(bm25_hits),
                         "hits": [
@@ -863,7 +900,7 @@ def execute_traced_query(
                 },
             )
 
-            # 6. FLASHRANK CROSS-ENCODER RERANKING
+            # 6. FLASHRANK CROSS-ENCODER RERANKING (+ NEIGHBOR CONTEXT STITCHING)
             current_stage = "cross_encoder_rerank"
             t0 = time.perf_counter()
             manager.emit(
@@ -874,15 +911,20 @@ def execute_traced_query(
             )
             ranker = get_reranker()
             cand_by_id = {c.chunk_id: c for c in fused_candidates}
-            passages = [{"id": c.chunk_id, "text": c.text} for c in fused_candidates]
-            reranked_all = ranker.rerank(RerankRequest(query=cleaned_query, passages=passages))
+            q_codes = extract_query_codes(search_query)
+            passages = [
+                {"id": c.chunk_id, "text": format_passage_for_reranker(c, anchored_sources, q_codes)}
+                for c in fused_candidates
+            ]
+            reranked_all = ranker.rerank(RerankRequest(query=search_query, passages=passages))
 
-            final_chunks: list[RetrievedChunk] = []
+            all_reranked_chunks: list[RetrievedChunk] = []
             rank_comparisons: list[dict[str, Any]] = []
             for final_rank, item in enumerate(reranked_all, start=1):
                 ch = cand_by_id[item["id"]]
                 score_val = round(float(item["score"]), 4)
                 ch.rerank_score = score_val
+                all_reranked_chunks.append(ch)
                 prev_rrf_rank = rrf_rank_by_id[ch.chunk_id]
                 rank_comparisons.append(
                     {
@@ -902,8 +944,17 @@ def execute_traced_query(
                         "text": ch.text,
                     }
                 )
-                if final_rank <= top_n:
-                    final_chunks.append(ch)
+
+            selected_top = select_top_n_with_anchor_coverage(
+                all_reranked_chunks,
+                top_n=top_n,
+                anchored_sources=anchored_sources,
+            )
+            final_chunks = stitch_neighbor_chunks(
+                selected_top,
+                corpus_records=corpus_records or [],
+                user_clearance=user_clearance,
+            )
 
             if sql_chunks:
                 final_chunks = sql_chunks + final_chunks[: max(1, top_n - len(sql_chunks))]
@@ -917,7 +968,7 @@ def execute_traced_query(
                 duration_ms=rerank_ms,
                 metadata={
                     "model": FLASHRANK_MODEL_NAME,
-                    "runtime": "ONNXRuntime CPU (max_length=512)",
+                    "runtime": "ONNXRuntime CPU (max_length=512) + Neighbor Context Stitching",
                     "input_count": len(fused_candidates),
                     "output_count": len(final_chunks),
                     "comparisons": rank_comparisons,
@@ -934,9 +985,14 @@ def execute_traced_query(
             if response_language and not response_language.lower().startswith("auto")
             else "Write the 'answer' in the same language as the User Question (keeping 'citations[].quote' verbatim from the source text)."
         )
+        effective_question_block = (
+            f"User Question: {cleaned_query}\nResolved Standalone Search Context: {search_query}"
+            if search_query != cleaned_query
+            else f"User Question: {cleaned_query}"
+        )
         user_msg_content = (
             f"{context_xml}\n\n"
-            f"User Question: {cleaned_query}\n"
+            f"{effective_question_block}\n"
             f"Language Directive: {lang_instruction}\n\n"
             "Respond strictly in JSON matching the RAGResponse schema."
         )

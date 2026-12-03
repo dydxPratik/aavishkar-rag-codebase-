@@ -255,7 +255,7 @@ class S3VectorsCollection:
             "vectorBucketName": self.vector_bucket_name,
             "indexName": self.index_name,
             "queryVector": {"float32": q_vec},
-            "topK": int(n_results),
+            "topK": min(int(n_results), 30),
             "returnMetadata": True,
             "returnDistance": True,
         }
